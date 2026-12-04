@@ -10,7 +10,7 @@ import click
 import gradio as gr
 
 from app import recipe as rc
-from app.asset import asset_available, find_screen, load_parts, size_of
+from app.asset import find_screen, list_assets, load_parts, size_of
 from app.glb import build_glb
 from app.sampler import randomize as sample
 from src.model_viewer import MV_PATH, ensure_model_viewer
@@ -19,13 +19,6 @@ from src.simready import CACHE_DIR
 DEFAULT_ASSET = "TV_a01"  # opened first when it is downloaded
 UI_DIR = Path(__file__).parent / "ui"
 log = logging.getLogger(__name__)
-
-
-def list_assets() -> list[str]:
-    """Names of the assets downloaded under data/ (folders that carry the SimReady root-USD metadata)."""
-    root = Path(CACHE_DIR)
-    return sorted((d.name for d in root.iterdir() if d.is_dir() and asset_available(d.name)), key=str.lower) \
-        if root.is_dir() else []
 
 
 @lru_cache(maxsize=4)

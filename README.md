@@ -72,6 +72,20 @@ python -m tests.test_sdg       # checks
 
 A 3D preview where each part (GeomSubset) of the TV gets its own color / roughness / metallic, the screen shows off / solid / color bars / noise, and the scene (background, exposure, pose) is editable. "Randomize" samples all of it from the ranges in the recipe; the same seed gives the same result. Recipes load/save as YAML. No textures are used. See `plan.md`.
 
+## Explosion game "Again"
+
+```bash
+python -m app.boom.serve              # opens http://127.0.0.1:7880 (needs at least one asset under data/)
+python -m app.boom.prepare TV_a01     # optional: build the game data ahead of time (otherwise built on first use)
+python -m tests.test_boom             # data checks (needs TV_a01 and IV_pole_b01)
+python -m tests.test_boom_browser     # plays the game in headless Edge (needs playwright)
+```
+
+Click the object to place charges, detonate (Space), watch the debris fly with the asset's own physics materials
+(density, friction, restitution), then press **Again** to replay the identical explosion or **New seed** for a different
+break. Includes a sandbox and three challenge levels (`app/boom/levels.yaml`). three.js and Rapier are downloaded once
+into `data/_vendor/` (SHA-256 checked). See `game-plan.md`.
+
 ## Structure of each asset
 
 ```

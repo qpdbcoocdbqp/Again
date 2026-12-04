@@ -1,0 +1,332 @@
+// Game flow: choose an object (sandbox) or a level -> place charges -> detonate -> watch -> results -> Again.
+import * as RAPIER from "/vendor/rapier/rapier.mjs";
+import * as THREE from "three";
+import { loadAsset } from "./assets.js";
+import { DT, Sim } from "./physics.js";
+import { CHARGE_TYPES, pieceId, singleObjectScene, validateScene } from "./scene.js";
+import { View } from "./view.js";
+
+const SANDBOX = { max_charges: 8, max_yield: 2 };
+const DEFAULT_ASSET = "TV_a01";
+const $ = (id) => document.getElementById(id);
+const ui = Object.fromEntries(["asset", "level", "ctype", "yield", "yield-out", "seed", "detonate", "again", "newseed",
+  "reset", "clear", "speed", "timeline", "play", "stats", "goal", "msg", "hint", "charges"].map((id) => [id, $(id)]));
+
+const G = {
+  assets: [], levels: [], level: null, scene: null, sim: null, data: {}, mode: "loading", speed: 1, acc: 0,
+  markers: [], replay: { playing: false, t: 0 }, results: null,
+};
+const view = new View($("stage"));
+const rules = () => G.level || SANDBOX;
+
+function message(text, kind = "info") {
+  ui.msg.textContent = text || "";
+  ui.msg.className = text ? kind : "";
+}
+
+function setMode(mode) {
+  G.mode = mode;
+  document.body.dataset.mode = mode;
+  const aim = mode === "aim", busy = mode === "loading";
+  ui.detonate.disabled = !aim || !G.scene?.charges.length;
+  ui.again.disabled = busy || aim || !G.scene?.charges.length;
+  ui.newseed.disabled = busy || !G.scene?.charges.length;
+  ui.reset.disabled = busy;
+  ui.clear.disabled = busy || !G.scene?.charges.length;
+  ui.asset.disabled = busy || !!G.level;
+  ui.level.disabled = busy;
+  ui.timeline.disabled = ui.play.disabled = mode !== "done";
+  ui.charges.textContent = G.scene ? `${G.scene.charges.length} / ${rules().max_charges}` : "";
+  ui.hint.textContent = {
+    loading: "Loading…",
+    aim: "Click the object to place a charge; click a charge to remove it. Drag to orbit, scroll to zoom.",
+    live: "Boom.",
+    done: "Drag the timeline or press Play to watch again. Again = same seed, New seed = a different break.",
+  }[mode];
+}
+
+// ---------------------------------------------------------------- scene lifecycle
+/** Build a fresh simulation of `scene` (objects settle on the ground; existing charges are re-attached). */
+async function build(scene, refocus) {
+  const errs = validateScene(scene, G.assets);
+  if (errs.length) throw new Error(errs.join("\n"));
+  for (const o of scene.objects) G.data[o.asset] = await loadAsset(o.asset);
+  const sim = new Sim(RAPIER, scene, G.data);  // may throw: the previous game stays intact until this succeeds
+  G.sim?.free();
+  G.sim = sim;
+  G.scene = scene;
+  view.clear();
+  view.sync(G.sim);
+  G.markers = scene.charges.map((c) => view.addMarker(G.sim.pieceById(pieceId(c.object, c.chunk)), c.point, c.normal, c.type));
+  G.replay = { playing: false, t: 0 };
+  G.results = null;
+  ui.stats.innerHTML = "";
+  ui.goal.innerHTML = "";
+  if (refocus) view.frame(...view.bounds());
+}
+
+async function run(task) {
+  const prev = G.mode;
+  setMode("loading");
+  try {
+    await task();
+  } catch (e) {
+    console.error(e);
+    message(e.message, "error");
+    setMode(G.sim && G.sim.phase === "aim" ? "aim" : prev === "loading" ? "aim" : prev);
+    return false;
+  }
+  return true;
+}
+
+function openSandbox(asset) {
+  return run(async () => {
+    await build(singleObjectScene(asset, Number(ui.seed.value) >>> 0), true);
+    G.level = null;
+    ui.level.value = "";
+    message("");
+    setMode("aim");
+  });
+}
+
+function openLevel(level) {
+  const scene = structuredClone({ ...level.scene, charges: [] });
+  return run(async () => {
+    await build(scene, true);
+    G.level = level;
+    ui.yield.max = level.max_yield;
+    if (Number(ui.yield.value) > level.max_yield) ui.yield.value = level.max_yield;
+    showYield();
+    ui.seed.value = level.scene.seed;
+    message(`${level.title}: ${level.text}`);
+    setMode("aim");
+  });
+}
+
+function reset() {
+  G.scene.seed = Number(ui.seed.value) >>> 0;
+  return run(async () => { await build(G.scene, false); setMode("aim"); });
+}
+
+function detonate() {
+  if (G.mode !== "aim" || !G.scene.charges.length) return;
+  const blasts = G.sim.detonate();
+  view.sync(G.sim);
+  for (const b of blasts) view.flash(b.p);
+  G.acc = 0;
+  G.frameCount = 0;
+  setMode("live");
+}
+
+/** Same scene, same seed: rebuild and detonate again (the result is identical). */
+async function again() {
+  if (await run(async () => { await build(G.scene, false); setMode("aim"); })) detonate();
+}
+
+async function newSeed() {
+  ui.seed.value = (Number(ui.seed.value) + 1) >>> 0;
+  G.scene.seed = Number(ui.seed.value);
+  await again();
+}
+
+function clearCharges() {
+  if (G.mode !== "aim") return reset().then((ok) => { if (ok) clearCharges(); });  // a failed rebuild must not retry forever
+  G.scene.charges = [];
+  for (const m of G.markers) view.removeMarker(m);
+  G.markers = [];
+  setMode("aim");
+}
+
+function placeCharge(c) {
+  if (G.scene.charges.length >= rules().max_charges) {
+    message(`At most ${rules().max_charges} charges here.`, "error");
+    return false;
+  }
+  if (!(c.yield > 0 && c.yield <= rules().max_yield)) {
+    message(`Yield must be in (0, ${rules().max_yield}] here.`, "error");
+    return false;
+  }
+  const piece = G.sim.pieceById(pieceId(c.object, c.chunk));
+  if (!piece) throw new Error(`no chunk ${c.object}/${c.chunk}`);
+  G.scene.charges.push(c);
+  G.markers.push(view.addMarker(piece, c.point, c.normal, c.type));
+  setMode("aim");
+  return true;
+}
+
+function removeCharge(marker) {
+  const i = G.markers.indexOf(marker);
+  if (i < 0) return;
+  view.removeMarker(marker);
+  G.markers.splice(i, 1);
+  G.scene.charges.splice(i, 1);
+  setMode("aim");
+}
+
+// ---------------------------------------------------------------- results
+const pct = (x) => `${Math.round(x * 100)}%`;
+
+function evaluate(level, st) {
+  return level.goals.map((g) => {
+    if (g.type === "mass_outside") {
+      const v = st.massOutside(g.radius_m);
+      return { ok: v >= g.fraction, text: `${pct(v)} of the mass beyond ${g.radius_m} m (need ${pct(g.fraction)})` };
+    }
+    if (g.type === "part_pieces") {
+      const v = st.partPieces(g.kind);
+      return { ok: v >= g.n, text: `${v} ${g.kind} pieces (need ${g.n})` };
+    }
+    if (g.type === "body_distance") {
+      const v = st.bodyDistance(g.match);
+      return { ok: v >= g.distance_m, text: `${v.toFixed(2)} m for ${g.match} (need ${g.distance_m} m)` };
+    }
+    return { ok: false, text: `unknown goal type ${g.type}` };
+  });
+}
+
+function onDone() {
+  const st = (G.results = G.sim.stats());
+  const rows = [
+    ["Pieces", `${st.bodies}`], ["Effective pieces", st.effective_pieces.toFixed(1)],
+    ["Spread (RMS)", `${st.spread_rms_m.toFixed(2)} m`], ["Farthest", `${st.max_distance_m.toFixed(2)} m`],
+    ["Peak energy", `${(st.peak_kinetic_J / 1000).toFixed(2)} kJ`], ["Score", `${st.score}`],
+  ];
+  ui.stats.innerHTML = rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join("");
+  if (G.level) {
+    const res = evaluate(G.level, st), win = res.every((r) => r.ok);
+    ui.goal.innerHTML = `<div class="${win ? "win" : "lose"}">${win ? "Level cleared" : "Not yet"}</div>` +
+      res.map((r) => `<div class="${r.ok ? "ok" : "no"}">${r.ok ? "✓" : "✗"} ${r.text}</div>`).join("");
+  }
+  ui.timeline.max = G.sim.frames.length - 1;
+  ui.timeline.value = ui.timeline.max;
+  G.replay = { playing: false, t: (G.sim.frames.length - 1) * DT };
+  setMode("done");
+}
+
+function showFrame(i) {
+  view.updateFromFrame(G.sim.order, G.sim.frames[i]);
+  ui.timeline.value = i;
+}
+
+// ---------------------------------------------------------------- input
+function showYield() { ui["yield-out"].textContent = Number(ui.yield.value).toFixed(2); }
+
+function bindUi() {
+  ui.asset.onchange = () => openSandbox(ui.asset.value);
+  ui.level.onchange = () => {
+    const lv = G.levels.find((l) => l.id === ui.level.value);
+    if (lv) openLevel(lv); else { ui.yield.max = SANDBOX.max_yield; openSandbox(ui.asset.value); }
+  };
+  ui.yield.oninput = showYield;
+  ui.seed.onchange = () => { if (G.mode === "aim") reset(); };
+  ui.detonate.onclick = detonate;
+  ui.again.onclick = again;
+  ui.newseed.onclick = newSeed;
+  ui.reset.onclick = reset;
+  ui.clear.onclick = clearCharges;
+  ui.speed.onchange = () => { G.speed = Number(ui.speed.value); };
+  ui.timeline.oninput = () => { G.replay.playing = false; G.replay.t = Number(ui.timeline.value) * DT; showFrame(Number(ui.timeline.value)); };
+  ui.play.onclick = () => {
+    if (Number(ui.timeline.value) >= G.sim.frames.length - 1) G.replay.t = 0;
+    G.replay.playing = !G.replay.playing;
+  };
+  window.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+    if (e.code === "Space") { e.preventDefault(); if (G.mode === "aim") detonate(); else if (G.mode === "done") again(); }
+  });
+
+  const canvas = view.renderer.domElement;
+  let down = null;
+  canvas.addEventListener("pointerdown", (e) => { down = [e.clientX, e.clientY]; });
+  canvas.addEventListener("pointerup", (e) => {
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5 || G.mode !== "aim" || e.button !== 0) return;
+    const hit = view.pick(e.clientX, e.clientY);
+    if (!hit) return;
+    if (hit.marker) return removeCharge(hit.marker);
+    message(G.level ? `${G.level.title}: ${G.level.text}` : "");
+    placeCharge({ object: hit.piece.objectId, chunk: hit.piece.chunk, point: hit.point, normal: hit.normal,
+      type: ui.ctype.value, yield: Number(ui.yield.value) });
+  });
+}
+
+// ---------------------------------------------------------------- main loop
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.1);
+  last = now;
+  if (G.mode === "live") {
+    G.acc += dt * G.speed;
+    let n = 0;
+    while (G.acc >= DT && n < 12 && G.sim.phase === "live") { G.sim.tick(); G.acc -= DT; n++; }
+    if (n === 12) G.acc = 0;  // the machine cannot keep up: slow down rather than spiral
+    view.updateFromSim();
+    if (++G.frameCount % 20 === 0) {  // keep the debris inside the shadow map
+      const [lo, hi] = view.bounds();
+      view.shadowAround(new THREE.Vector3().addVectors(lo, hi).multiplyScalar(0.5), Math.max(lo.distanceTo(hi) / 2 + 1, 3));
+    }
+    if (G.sim.phase === "done") onDone();
+  } else if (G.mode === "done" && G.replay.playing) {
+    G.replay.t += dt * G.speed;
+    let i = Math.floor(G.replay.t / DT);
+    if (i >= G.sim.frames.length - 1) { i = G.sim.frames.length - 1; G.replay.playing = false; }
+    showFrame(i);
+  }
+  view.render(dt);
+  requestAnimationFrame(loop);
+}
+
+// ---------------------------------------------------------------- start
+async function main() {
+  await RAPIER.init();
+  const [assets, levels] = await Promise.all([fetch("/assets.json").then((r) => r.json()), fetch("/levels.json").then((r) => r.json())]);
+  G.assets = assets.map((a) => a.name);
+  G.levels = levels;
+  if (!G.assets.length) throw new Error("No asset downloaded under data/.");
+  ui.asset.innerHTML = G.assets.map((a) => `<option>${a}</option>`).join("");
+  ui.asset.value = G.assets.includes(DEFAULT_ASSET) ? DEFAULT_ASSET : G.assets[0];
+  ui.level.innerHTML = `<option value="">Sandbox</option>` +
+    levels.filter((l) => l.scene.objects.every((o) => G.assets.includes(o.asset)))
+      .map((l) => `<option value="${l.id}">${l.title}</option>`).join("");
+  ui.ctype.innerHTML = CHARGE_TYPES.map((t) => `<option>${t}</option>`).join("");
+  showYield();
+  bindUi();
+  requestAnimationFrame(loop);
+  await openSandbox(ui.asset.value);
+}
+
+// Test hooks (Playwright): drive the game without the mouse.
+window.boom = {
+  ready: main().catch((e) => { message(e.message, "error"); throw e; }),
+  get mode() { return G.mode; },
+  get scene() { return G.scene; },
+  openScene: (scene) => run(async () => { await build(scene, true); G.level = null; setMode("aim"); }),
+  openLevel: (id) => openLevel(G.levels.find((l) => l.id === id)),
+  placeCharge,
+  /** A charge on chunk `chunk` of object `object`, at that chunk's surface point nearest its centroid + offset. */
+  chunkSurface(object, chunk) {
+    const p = G.sim.pieceById(pieceId(object, chunk));
+    const g = p.geom, c = p.m.centroid;
+    let best = 0, bd = Infinity;
+    for (let i = 0; i < g.pos.length; i += 3) {
+      const d = (g.pos[i] - c[0]) ** 2 + (g.pos[i + 1] - c[1]) ** 2 + (g.pos[i + 2] - c[2]) ** 2;
+      if (d < bd) { bd = d; best = i; }
+    }
+    return { point: [g.pos[best], g.pos[best + 1], g.pos[best + 2]], normal: [g.nrm[best], g.nrm[best + 1], g.nrm[best + 2]] };
+  },
+  detonate,
+  finish() { G.sim.finish(); onDone(); view.updateFromSim(); },
+  again: async () => { await again(); },
+  poses: () => G.sim.poses(),
+  stats: () => { const s = G.sim.stats(); return { ...s, objects: undefined, massOutside: undefined, partPieces: undefined, bodyDistance: undefined }; },
+  goals: () => (G.level ? evaluate(G.level, G.sim.stats()) : null),
+  pieces: (objectId) => G.sim.pieces().filter((p) => p.objectId === objectId).map((p) => [p.id, p.m.area]),
+  bodies: () => G.sim.bodies.size,
+  sleeping: () => [...G.sim.bodies.values()].every((w) => w.rb.isSleeping()),
+  awake: () => [...G.sim.bodies.values()].filter((w) => !w.rb.isSleeping()).map((w) => {
+    const v = w.rb.linvel(), a = w.rb.angvel();
+    return { key: w.key, pieces: w.pieces.length, mass: w.rb.mass(), y: w.rb.worldCom().y, v: Math.hypot(v.x, v.y, v.z), w: Math.hypot(a.x, a.y, a.z) };
+  }),
+  minY: () => Math.min(...[...G.sim.bodies.values()].map((w) => w.rb.worldCom().y)),
+  setSpeed: (s) => { G.speed = s; },
+  _sim: () => G.sim,  // debugging only
+};
