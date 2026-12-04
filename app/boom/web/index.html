@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Again — blow it up, rewind, again</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/web/style.css">
+  <script type="importmap">
+    {"imports": {"three": "/vendor/three/three.module.js", "three/addons/": "/vendor/three/addons/"}}
+  </script>
+</head>
+<body data-mode="loading">
+  <div id="stage"></div>
+
+  <aside id="panel">
+    <h1>Again</h1>
+    <label>Level <select id="level"></select></label>
+    <label>Object <select id="asset"></select></label>
+
+    <fieldset>
+      <legend>Charge <span id="charges"></span></legend>
+      <label>Type <select id="ctype"></select></label>
+      <label>Yield <input id="yield" type="range" min="0.05" max="2" step="0.05" value="0.5"> <output id="yield-out"></output></label>
+    </fieldset>
+
+    <label>Seed <input id="seed" type="number" min="0" max="4294967295" step="1" value="42"></label>
+
+    <div class="buttons">
+      <button id="detonate" class="primary">Detonate <kbd>Space</kbd></button>
+      <button id="again">Again</button>
+      <button id="newseed">New seed</button>
+      <button id="reset">Reset</button>
+      <button id="clear">Clear charges</button>
+    </div>
+
+    <label>Speed
+      <select id="speed">
+        <option value="1">1×</option>
+        <option value="0.25">0.25×</option>
+        <option value="0.1">0.1×</option>
+      </select>
+    </label>
+    <div class="timeline">
+      <button id="play">▶</button>
+      <input id="timeline" type="range" min="0" max="0" step="1" value="0">
+    </div>
+
+    <div id="msg"></div>
+    <div id="goal"></div>
+    <div id="stats"></div>
+    <p id="hint"></p>
+  </aside>
+
+  <footer>3D assets: NVIDIA SimReady (nvidia/simready-assets), CC BY 4.0</footer>
+  <script type="module" src="/web/game.js"></script>
+</body>
+</html>

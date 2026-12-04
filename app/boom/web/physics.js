@@ -1,0 +1,388 @@
+// Simulation of one scene: Rapier world, pieces, joints, detonation, recording and statistics.
+//
+// Bodies start in the asset's own frame (glTF Y-up) placed at the object's pose, so a piece's geometry, collider and
+// mesh all share one local frame: the rigid body's. Everything is deterministic for a given scene (seed + charges):
+// fixed time step, seeded randomness per object, sorted iteration, and Rapier's deterministic build.
+import { MIN_COLLIDER_THICKNESS, fracture, hullPoints } from "./fracture.js";
+import { rngFor } from "./rng.js";
+import { pieceId } from "./scene.js";
+
+export const DT = 1 / 120;              // s, fixed step
+export const MAX_SETTLE_STEPS = 600;    // before the player aims, objects settle on the ground (at most 5 s)
+export const MAX_BODIES = 300;          // debris budget for the whole scene
+export const MAX_LIVE_STEPS = 12 * 120; // the explosion is over after 12 s even if something still moves
+const QUIET_ENERGY = 1e-3;              // the explosion is over when the kinetic energy (linear + spin) of all bodies
+const QUIET_STEPS = 60;                 // stays below this fraction of its peak for this many steps
+const K_BLAST = 20;                     // impulse scale: J = K * yield * projected area / (r^2 + R0^2)
+const R0 = 0.1;                         // m, softens the 1/r^2 peak at the charge
+const V_MAX = 20;                       // m/s, cap on the speed a blast can give a piece (keeps debris in view)
+const AIR_DRAG = 0.1;
+const MIN_MASS = 0.02;                  // kg: lighter pieces are simulated this heavy (huge mass ratios make the solver
+                                        // jitter, e.g. a 2 g screw squeezed under a 10 kg panel)
+const SOLVER_ITERATIONS = 8;
+const MAX_SPIN = 40;                    // rad/s                   // linear damping of flying debris
+const V_DETACH = 1.5;                   // m/s, a chunk this fast leaves its rigid body
+const V_JOINT_BREAK = 3;                // m/s, relative speed at which a joint snaps
+const JOINT_KEEP_MASS = 0.9;            // a joint also fails when either body keeps less than this share of its mass
+const SAFE_SPEED = 40, SAFE_SPIN = 120; // m/s, rad/s: hard limits that keep a solver blow-up from ruining a run
+const MAX_SPLIT = { glass: 24, other: 10 };  // most pieces one chunk breaks into
+const SHAPED_COS = Math.cos(Math.PI / 6), SHAPED_IN = 3, SHAPED_OUT = 0.15;  // shaped charge: 30 degree cone
+// Speed (m/s) a blast must give a chunk of each material kind to break it (glass breaks easily, rubber hardly).
+export const V_FRACTURE = { glass: 3, plastic: 8, other: 12, metal: 25, fabric: 30, rubber: 40 };
+
+// ---------------------------------------------------------------- small vector helpers ([x, y, z] arrays)
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const scale = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const len = (a) => Math.hypot(a[0], a[1], a[2]);
+const arr = (v) => [v.x, v.y, v.z];
+const vec = (a) => ({ x: a[0], y: a[1], z: a[2] });
+const byKey = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const spinDamping = (radius) => (radius < 0.03 ? 1.0 : radius < 0.1 ? 0.3 : 0.05);
+
+/** Rotate vector v by quaternion q ({x, y, z, w}). */
+function rotate(q, v) {
+  const tx = 2 * (q.y * v[2] - q.z * v[1]), ty = 2 * (q.z * v[0] - q.x * v[2]), tz = 2 * (q.x * v[1] - q.y * v[0]);
+  return [v[0] + q.w * tx + (q.y * tz - q.z * ty), v[1] + q.w * ty + (q.z * tx - q.x * tz), v[2] + q.w * tz + (q.x * ty - q.y * tx)];
+}
+const toWorld = (rb, p) => add(rotate(rb.rotation(), p), arr(rb.translation()));
+function toLocal(rb, p) {
+  const q = rb.rotation();
+  return rotate({ x: -q.x, y: -q.y, z: -q.z, w: q.w }, sub(p, arr(rb.translation())));
+}
+
+export class Sim {
+  /** scene: see scene.js; assets: asset name -> data from assets.js. Builds the world and lets it settle. */
+  constructor(R, scene, assets) {
+    this.R = R;
+    this.scene = scene;
+    this.world = new R.World({ x: 0, y: -9.81, z: 0 });
+    this.world.timestep = DT;
+    this.world.integrationParameters.numSolverIterations = SOLVER_ITERATIONS;
+    this.steps = 0;
+    this.spawn = new Map();     // collider handle -> step it was created at
+    this.ignored = new Set();   // collider pairs that overlapped when created: never collide (see filterPair)
+    this.pieceOf = new Map();   // collider handle -> piece
+    this.bodies = new Map();    // rigid-body handle -> {rb, objectId, path, pieces}
+    this.joints = [];           // {joint, a, b, name}
+    this.objects = new Map();   // object id -> {origin, asset}
+    this.rng = new Map(scene.objects.map((o) => [o.id, rngFor(scene.seed, o.id)]));
+    this.phase = "settle";      // settle -> aim -> live -> done
+    this.frames = [];           // after detonation: Float32Array per step, 7 floats (pos, quat) per body in `order`
+    this.order = [];
+    this.peakKE = 0;
+    this.quiet = 0;
+    this.events = new R.EventQueue(true);  // Rapier only runs the hooks when step() also gets an event queue
+    this.hooks = {
+      filterContactPair: (c1, c2) => this.filterPair(c1, c2),
+      filterIntersectionPair: () => true,
+    };
+    const ground = this.world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(0, -0.5, 0));
+    this.ground = this.world.createCollider(R.ColliderDesc.cuboid(1000, 0.5, 1000).setFriction(0.8).setRestitution(0.1), ground);
+    for (const o of scene.objects) this.addObject(o, assets[o.asset]);
+    this.order = [...this.bodies.values()];
+    for (const w of this.order) w.radius = Math.max(...w.pieces.map((p) => p.m.radius));
+    let still = 0;
+    while (this.steps < MAX_SETTLE_STEPS && still < QUIET_STEPS) {  // deterministic: same scene, same step count
+      this.tick();
+      still = this.record(false) < 1e-4 ? still + 1 : 0;
+    }
+    this.phase = "aim";
+  }
+
+  free() { this.events.free(); this.world.free(); }
+
+  // Convex hulls of neighbouring pieces overlap (a back cover's hull contains the electronics behind it). Pairs whose
+  // bounding boxes overlap right when a piece is created would be pushed apart violently, so they never collide.
+  filterPair(c1, c2) {
+    const ok = this.R.SolverFlags.COMPUTE_IMPULSE, g = this.ground.handle;
+    if (c1 === g || c2 === g) return ok;
+    const key = c1 < c2 ? `${c1}:${c2}` : `${c2}:${c1}`;
+    if (this.ignored.has(key)) return null;
+    const born = Math.max(this.spawn.get(c1) ?? -10, this.spawn.get(c2) ?? -10);
+    if (this.steps - born <= 1) { this.ignored.add(key); return null; }
+    return ok;
+  }
+
+  addObject(o, A) {
+    const R = this.R, yaw = ((o.pose.yaw || 0) * Math.PI) / 180;
+    const q = { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
+    const [lo, hi] = A.physics.bbox;
+    const c = rotate(q, [(lo[0] + hi[0]) / 2, 0, (lo[2] + hi[2]) / 2]);  // the footprint centre goes to pose.pos
+    const t = [o.pose.pos[0] - c[0], o.pose.pos[1] - lo[1] + 0.002, o.pose.pos[2] - c[2]];
+    this.objects.set(o.id, { origin: o.pose.pos, asset: A });
+    const wraps = A.physics.bodies.map((b) => {
+      const rb = this.world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t).setRotation(q)
+        .setAngularDamping(0.05));
+      const w = { rb, objectId: o.id, path: b.path, pieces: [] };
+      this.bodies.set(rb.handle, w);
+      for (const node of b.chunks) this.attach(this.chunkPiece(o.id, A, node), w);
+      w.mass0 = w.pieces.reduce((s, p) => s + p.mass, 0);
+      return w;
+    });
+    for (const j of A.physics.joints) {
+      if (j.body0 < 0 || j.body1 < 0) continue;  // joints to the world do not occur in the assets used so far
+      const a = vec(j.anchor);
+      let data;
+      if (j.type === "revolute") data = R.JointData.revolute(a, a, vec(j.axis));
+      else if (j.type === "prismatic") data = R.JointData.prismatic(a, a, vec(j.axis));
+      else data = R.JointData.fixed(a, { x: 0, y: 0, z: 0, w: 1 }, a, { x: 0, y: 0, z: 0, w: 1 });
+      if (j.limits) { data.limitsEnabled = true; data.limits = j.limits; }
+      const joint = this.world.createImpulseJoint(data, wraps[j.body0].rb, wraps[j.body1].rb, true);
+      joint.setContactsEnabled(false);
+      if (j.drive && j.drive.damping > 0 && j.type !== "fixed") joint.configureMotorVelocity(0, j.drive.damping);
+      this.joints.push({ joint, a: wraps[j.body0], b: wraps[j.body1], name: `${o.id}/${j.name}` });
+    }
+  }
+
+  chunkPiece(objectId, A, node) {
+    const ch = A.chunks.get(node);
+    return {
+      id: pieceId(objectId, node), objectId, chunk: node, part: ch.part, geom: ch.geom, m: ch.m, mass: ch.rec.mass,
+      closed: ch.rec.closed, hull: A.hull(node), geometry: ch.geometry, material: ch.material, bodyPath: ch.bodyPath,
+    };
+  }
+
+  attach(piece, w) {
+    const R = this.R, part = piece.part;
+    let desc = R.ColliderDesc.convexHull(piece.hull);
+    if (!desc) {  // degenerate point set (a line): use its bounding box, at least as thick as the shell
+      const { lo, hi } = piece.m, h = (k) => Math.max((hi[k] - lo[k]) / 2, part.shell_m / 2);
+      desc = R.ColliderDesc.cuboid(h(0), h(1), h(2)).setTranslation(...lo.map((v, k) => (v + hi[k]) / 2));
+    }
+    desc.setMass(Math.max(piece.mass, MIN_MASS)).setFriction(part.friction).setRestitution(part.restitution)
+      .setActiveHooks(R.ActiveHooks.FILTER_CONTACT_PAIRS);
+    const col = this.world.createCollider(desc, w.rb);
+    piece.collider = col;
+    piece.body = w;
+    w.pieces.push(piece);
+    this.spawn.set(col.handle, this.steps);
+    this.pieceOf.set(col.handle, piece);
+  }
+
+  detach(piece) {
+    const w = piece.body;
+    this.pieceOf.delete(piece.collider.handle);
+    this.world.removeCollider(piece.collider, true);
+    w.pieces.splice(w.pieces.indexOf(piece), 1);
+    piece.collider = null;
+    piece.body = null;
+  }
+
+  pieces() { return [...this.pieceOf.values()].sort((a, b) => byKey(a.id, b.id)); }
+  pieceById(id) { return this.pieces().find((p) => p.id === id) || null; }
+
+  tick() {
+    this.world.step(this.events, this.hooks);
+    this.steps++;
+    if (this.phase === "live") {
+      for (const w of this.order) this.limitSpeed(w.rb);
+      const ke = this.record();
+      this.quiet = ke < Math.max(QUIET_ENERGY * this.peakKE, 0.01) ? this.quiet + 1 : 0;
+      if (this.frames.length > MAX_LIVE_STEPS || this.quiet >= QUIET_STEPS) this.phase = "done";
+    }
+  }
+
+  limitSpeed(rb) {
+    const v = arr(rb.linvel()), a = arr(rb.angvel()), sv = len(v), sa = len(a);
+    if (sv > SAFE_SPEED) rb.setLinvel(vec(scale(v, SAFE_SPEED / sv)), true);
+    if (sa > SAFE_SPIN) rb.setAngvel(vec(scale(a, SAFE_SPIN / sa)), true);
+  }
+
+  /** Kinetic energy of the bodies in `order`; with keep, also store their poses as a frame. */
+  record(keep = true) {
+    const f = new Float32Array(this.order.length * 7);
+    let ke = 0;
+    this.order.forEach((w, i) => {
+      const t = w.rb.translation(), q = w.rb.rotation(), v = w.rb.linvel(), a = w.rb.angvel();
+      f.set([t.x, t.y, t.z, q.x, q.y, q.z, q.w], i * 7);
+      // spin energy approximated with the body treated as a ball of its radius (I ~ 0.4 m r^2)
+      ke += 0.5 * w.rb.mass() * (v.x * v.x + v.y * v.y + v.z * v.z + 0.4 * w.radius ** 2 * (a.x * a.x + a.y * a.y + a.z * a.z));
+    });
+    if (keep) {
+      this.frames.push(f);
+      this.peakKE = Math.max(this.peakKE, ke);
+    }
+    return ke;
+  }
+
+  /** Blast impulse (N s, world vector) on a piece whose centroid is at world point C. */
+  impulse(blasts, piece, C) {
+    let J = [0, 0, 0];
+    const aproj = piece.m.area * (piece.closed ? 0.25 : 0.5);  // mean projected area of a closed body / a thin shell
+    for (const b of blasts) {
+      const r = sub(C, b.p), d = len(r);
+      const n = d > 1e-6 ? scale(r, 1 / d) : b.dir;
+      const de = Math.max(d - 0.3 * piece.m.radius, 0);
+      let mag = (K_BLAST * b.yield * aproj) / (de * de + R0 * R0);
+      if (b.shaped) mag *= dot(n, b.dir) > SHAPED_COS ? SHAPED_IN : SHAPED_OUT;
+      J = add(J, scale(n, mag));
+    }
+    const L = len(J), cap = Math.max(piece.mass, MIN_MASS) * V_MAX;
+    return L > cap ? scale(J, cap / L) : J;
+  }
+
+  /** Speed the blast gives the piece's surface closest to it: impulse per area / mass per area. Decides breaking:
+   *  a corner charge shatters the glass around it even if the whole panel barely moves. */
+  localKick(blasts, piece, rb) {
+    const h = piece.hull, areal = piece.mass / Math.max(piece.m.area, 1e-9);
+    let dv = 0;
+    for (const b of blasts) {
+      const lb = toLocal(rb, b.p);
+      let d2 = Infinity;
+      for (let i = 0; i < h.length; i += 3) d2 = Math.min(d2, (h[i] - lb[0]) ** 2 + (h[i + 1] - lb[1]) ** 2 + (h[i + 2] - lb[2]) ** 2);
+      let kick = (K_BLAST * b.yield * 0.5) / (d2 + R0 * R0);
+      if (b.shaped) {
+        const r = sub(toWorld(rb, piece.m.centroid), b.p), d = len(r) || 1;
+        kick *= dot(scale(r, 1 / d), b.dir) > SHAPED_COS ? SHAPED_IN : SHAPED_OUT;
+      }
+      dv += kick / areal;
+    }
+    return dv;
+  }
+
+  /** Fire every charge of the scene at once. */
+  detonate() {
+    if (this.phase !== "aim") throw new Error(`cannot detonate in phase ${this.phase}`);
+    const R = this.R;
+    const blasts = (this.scene.charges || []).map((ch) => {
+      const piece = this.pieceById(pieceId(ch.object, ch.chunk));
+      if (!piece) throw new Error(`charge on unknown chunk ${ch.object}/${ch.chunk}`);
+      const rb = piece.body.rb, d = rotate(rb.rotation(), scale(ch.normal, -1));
+      return { p: toWorld(rb, ch.point), dir: scale(d, 1 / (len(d) || 1)), yield: ch.yield, shaped: ch.type === "shaped" };
+    });
+    if (!blasts.length) throw new Error("no charge placed");
+
+    // 1. impulse on every piece, and the plan: which chunks detach, which break into how many pieces
+    const info = this.pieces().map((pc) => {
+      const C = toWorld(pc.body.rb, pc.m.centroid), J = this.impulse(blasts, pc, C);
+      const vf = V_FRACTURE[pc.part.kind] ?? V_FRACTURE.other;
+      return { pc, C, J, dv: len(J) / Math.max(pc.mass, MIN_MASS), local: this.localKick(blasts, pc, pc.body.rb) / vf, k: 0, detach: false };
+    });
+    const before = new Map([...this.bodies.values()].map((w) => [w, {
+      v: arr(w.rb.linvel()), av: arr(w.rb.angvel()), com: arr(w.rb.worldCom()), t: w.rb.translation(), q: w.rb.rotation(),
+    }]));
+    let budget = MAX_BODIES - this.bodies.size;
+    // `local` = local kick / breaking speed: above 1 the chunk breaks (and so leaves its body)
+    const strong = info.filter((it) => it.dv > V_DETACH || it.local > 1).sort((a, b) => b.dv - a.dv || byKey(a.pc.id, b.pc.id));
+    for (const it of strong) {
+      if (it.pc.body.pieces.length > 1) { if (budget <= 0) continue; budget--; }
+      it.detach = true;
+    }
+    for (const it of [...strong].sort((a, b) => b.local - a.local || byKey(a.pc.id, b.pc.id))) {
+      if (!it.detach || it.local <= 1 || budget <= 0) continue;
+      it.k = Math.min(MAX_SPLIT[it.pc.part.kind] ?? MAX_SPLIT.other, 1 + Math.floor(it.local), 1 + budget);
+      budget -= it.k - 1;
+    }
+    // a body's only chunk that does not break just gets pushed with its body: moving it to a new body would drop
+    // the body's joints at the detach speed instead of letting the joint rules below decide
+    for (const it of strong) if (it.k < 2 && it.pc.body.pieces.length === 1) it.detach = false;
+
+    // 2. detach and fracture
+    for (const it of info) {
+      if (!it.detach) continue;
+      const { pc } = it, old = pc.body, st = before.get(old), rng = this.rng.get(pc.objectId);
+      const vAt = add(st.v, cross(st.av, sub(it.C, st.com)));  // velocity of the old body at the chunk
+      const near = blasts.reduce((a, b) => (len(sub(b.p, it.C)) < len(sub(a.p, it.C)) ? b : a));
+      const localBlast = toLocal(old.rb, near.p);
+      this.detach(pc);
+      const parts = it.k >= 2 ? this.split(pc, localBlast, it.k, rng) : [pc];
+      for (const np of parts) {
+        const rb = this.world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(st.t.x, st.t.y, st.t.z)
+          .setRotation(st.q).setLinvel(...vAt).setAngvel(vec(st.av)).setCcdEnabled(true)
+          .setLinearDamping(AIR_DRAG).setAngularDamping(spinDamping(np.m.radius)));
+        const w = { rb, objectId: pc.objectId, path: old.path, pieces: [], mass0: np.mass };
+        this.bodies.set(rb.handle, w);
+        this.attach(np, w);
+        const Cn = toWorld(rb, np.m.centroid), J = np === pc ? it.J : this.impulse(blasts, np, Cn);
+        rb.applyImpulseAtPoint(vec(J), vec(Cn), true);
+        // tumbling: a random spin whose surface speed is a fraction of the kick (a torque impulse would spin thin
+        // slivers absurdly fast around their long axis, where their inertia is tiny)
+        const spin = Math.min((0.5 * len(J)) / Math.max(np.mass, MIN_MASS) / Math.max(np.m.radius, 0.01), MAX_SPIN);
+        rb.setAngvel(vec(add(st.av, [(rng() - 0.5) * spin, (rng() - 0.5) * spin, (rng() - 0.5) * spin])), true);
+      }
+    }
+
+    // 3. pieces that stay push their body; joints snap when the two sides get very different kicks
+    const kick = new Map();
+    for (const it of info) {
+      if (it.detach || !it.pc.body || it.dv === 0) continue;
+      it.pc.body.rb.applyImpulseAtPoint(vec(it.J), vec(it.C), true);
+      kick.set(it.pc.body, add(kick.get(it.pc.body) || [0, 0, 0], it.J));
+    }
+    const massOf = (w) => w.pieces.reduce((s, p) => s + p.mass, 0);
+    const dvOf = (w) => scale(kick.get(w) || [0, 0, 0], 1 / Math.max(massOf(w), 1e-6));
+    const intact = (w) => massOf(w) >= JOINT_KEEP_MASS * w.mass0;  // its mount was not blown off
+    this.joints = this.joints.filter((jw) => {
+      if (!jw.a.pieces.length || !jw.b.pieces.length) return false;  // removed with its body below
+      if (intact(jw.a) && intact(jw.b) && len(sub(dvOf(jw.a), dvOf(jw.b))) <= V_JOINT_BREAK) return true;
+      this.world.removeImpulseJoint(jw.joint, true);
+      return false;
+    });
+    for (const [h, w] of this.bodies) {
+      if (!w.pieces.length) { this.world.removeRigidBody(w.rb); this.bodies.delete(h); }
+    }
+
+    // 4. start recording
+    for (const w of this.bodies.values()) {
+      w.key = w.pieces.map((p) => p.id).sort()[0];
+      w.radius = Math.max(...w.pieces.map((p) => p.m.radius));
+    }
+    this.order = [...this.bodies.values()].sort((a, b) => byKey(a.key, b.key));
+    this.phase = "live";
+    this.blasts = blasts;
+    this.record();
+    return blasts;
+  }
+
+  split(pc, localBlast, k, rng) {
+    const parts = fracture(pc.geom, localBlast, k, rng);
+    if (parts.length < 2) return [pc];  // nothing to split (e.g. all seeds coincided): keep the original piece
+    return parts.map((f, i) => ({
+      id: `${pc.id}.${i}`, objectId: pc.objectId, chunk: pc.chunk, part: pc.part, geom: f.geom, m: f.m,
+      mass: (pc.mass * f.m.area) / pc.m.area, closed: false, bodyPath: pc.bodyPath, geometry: null, material: pc.material,
+      hull: hullPoints(f.geom, f.m, Math.max(pc.part.shell_m, MIN_COLLIDER_THICKNESS)),
+    }));
+  }
+
+  /** Run to the end of the explosion without rendering. */
+  finish() { while (this.phase === "live") this.tick(); }
+
+  // ---------------------------------------------------------------- results
+  /** Per object and for the whole scene: piece counts, mass-weighted spread, score. */
+  stats() {
+    const rows = [...this.bodies.values()].map((w) => {
+      const o = this.objects.get(w.objectId), c = w.rb.worldCom();
+      return { w, m: w.pieces.reduce((s, p) => s + p.mass, 0), d: Math.hypot(c.x - o.origin[0], c.z - o.origin[2]) };
+    });
+    const summarize = (rs) => {
+      const M = rs.reduce((s, r) => s + r.m, 0), M2 = rs.reduce((s, r) => s + r.m * r.m, 0);
+      const eff = M2 > 0 ? (M * M) / M2 : 0;  // mass-weighted piece count: dust does not inflate it
+      const rms = M > 0 ? Math.sqrt(rs.reduce((s, r) => s + r.m * r.d * r.d, 0) / M) : 0;
+      return {
+        bodies: rs.length, pieces: rs.reduce((s, r) => s + r.w.pieces.length, 0), mass: M,
+        effective_pieces: eff, spread_rms_m: rms, max_distance_m: Math.max(0, ...rs.map((r) => r.d)),
+        score: Math.round(100 * rms * Math.log2(1 + eff)),
+        massOutside: (radius) => (M > 0 ? rs.filter((r) => r.d > radius).reduce((s, r) => s + r.m, 0) / M : 0),
+      };
+    };
+    const objects = {};
+    for (const id of this.objects.keys()) objects[id] = summarize(rows.filter((r) => r.w.objectId === id));
+    const all = summarize(rows);
+    return {
+      ...all, objects, peak_kinetic_J: this.peakKE, seconds: this.frames.length * DT,
+      partPieces: (kind) => this.pieces().filter((p) => p.part.kind === kind).length,
+      bodyDistance: (match) => Math.max(0, ...rows.filter((r) => r.w.path.includes(match)).map((r) => r.d)),
+    };
+  }
+
+  /** [key, x, y, z, qx, qy, qz, qw] per body, sorted: compares two runs. */
+  poses() {
+    return [...this.bodies.values()].map((w) => {
+      const t = w.rb.translation(), q = w.rb.rotation();
+      return [w.key ?? w.pieces.map((p) => p.id).sort()[0], t.x, t.y, t.z, q.x, q.y, q.z, q.w];
+    }).sort((a, b) => byKey(a[0], b[0]));
+  }
+}

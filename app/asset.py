@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from pxr import Usd, UsdGeom, UsdShade
+from pxr import Usd, UsdGeom, UsdPhysics, UsdShade
 
 from src.simready import CACHE_DIR, root_usd, triangulate
 
@@ -15,6 +15,7 @@ class Part:
     vertices: np.ndarray          # (N, 3) world coordinates, meters, Z-up
     triangles: np.ndarray         # (M, 3) indices into vertices
     faces: int = 0                # polygon face count in the USD
+    body: str | None = None       # path of the rigid body (PhysicsRigidBodyAPI ancestor) the mesh belongs to
 
     @property
     def bbox(self) -> tuple[np.ndarray, np.ndarray]:
@@ -79,10 +80,20 @@ def load_parts(asset: str) -> list[Part]:
                 vertices=world[used],
                 triangles=triangulate(lens, inv.ravel()),
                 faces=len(faces),
+                body=rigid_body_of(prim),
             ))
     if not parts:
         raise ValueError(f"{asset}: no renderable mesh found")
     return _unique_names(parts)
+
+
+def rigid_body_of(prim: Usd.Prim) -> str | None:
+    """Path of the nearest prim (itself or an ancestor) with PhysicsRigidBodyAPI, or None."""
+    while prim and not prim.IsPseudoRoot():
+        if prim.HasAPI(UsdPhysics.RigidBodyAPI):
+            return str(prim.GetPath())
+        prim = prim.GetParent()
+    return None
 
 
 def _unique_names(parts: list[Part]) -> list[Part]:
@@ -132,3 +143,10 @@ def planar_uv(p: Part) -> np.ndarray:
 
 def asset_available(asset: str) -> bool:
     return (Path(CACHE_DIR) / asset / ".metadata/com.nvidia.simready.root_usds.json").exists()
+
+
+def list_assets() -> list[str]:
+    """Names of the assets downloaded under data/ (folders that carry the SimReady root-USD metadata)."""
+    root = Path(CACHE_DIR)
+    return sorted((d.name for d in root.iterdir() if d.is_dir() and asset_available(d.name)), key=str.lower) \
+        if root.is_dir() else []
