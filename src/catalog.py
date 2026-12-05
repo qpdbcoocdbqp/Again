@@ -1,15 +1,17 @@
+import os
 import re
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
 
 import click
 from huggingface_hub.utils import filter_repo_objects
 
 from src.simready import CACHE_DIR, download_patterns, repo_files
 
-DB_PATH = CACHE_DIR / "catalog.db"
+DB_PATH = Path(os.environ.get("BOOM_CATALOG_DB") or CACHE_DIR / "catalog.db")  # env: tests point it at a temp file
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS assets (

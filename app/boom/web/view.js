@@ -188,14 +188,22 @@ export class View {
     return box.isEmpty() ? [new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 1, 1)] : [box.min, box.max];
   }
 
-  /** Piece under the pointer: {piece, point, normal} in the piece's local frame (= the asset frame), or a charge
-   *  marker {marker}. Null if nothing is hit. */
-  pick(clientX, clientY) {
+  /** Ray through a screen point. */
+  rayAt(clientX, clientY) {
     const rect = this.renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
     const ray = new THREE.Raycaster();
     ray.setFromCamera(ndc, this.camera);
-    const hit = ray.intersectObject(this.root, true)[0];
+    return ray;
+  }
+
+  /** Piece under the pointer: {piece, point, normal, world} (point and normal in the piece's local frame = the asset
+   *  frame), or a charge marker {marker}. Interior markers win over any shell in front of them. Null if nothing. */
+  pick(clientX, clientY) {
+    const ray = this.rayAt(clientX, clientY);
+    const hits = ray.intersectObject(this.root, true);
+    const inner = hits.find((h) => h.object.userData.inside);
+    const hit = inner || hits[0];
     if (!hit) return null;
     if (hit.object.userData.marker) return { marker: hit.object };
     const mesh = hit.object, piece = mesh.userData.piece;
@@ -205,24 +213,64 @@ export class View {
     // double-sided shells: use the side facing the camera
     const worldN = normal.clone().transformDirection(mesh.matrixWorld);
     if (worldN.dot(ray.ray.direction) > 0) normal.negate();
-    return { piece, point: point.toArray(), normal: normal.toArray() };
+    return { piece, point: point.toArray(), normal: normal.toArray(), world: hit.point.toArray() };
   }
 
-  /** Charge marker on a piece's mesh (moves with it, disappears when the piece breaks). */
-  addMarker(piece, point, normal, type) {
-    const geo = type === "shaped" ? new THREE.ConeGeometry(0.025, 0.05, 20) : new THREE.CylinderGeometry(0.022, 0.022, 0.04, 20);
-    const mat = new THREE.MeshStandardMaterial({ color: 0xb3261e, roughness: 0.5, emissive: 0x400000 });
-    const m = new THREE.Mesh(geo, mat);
+  /** Charge point inside the object: midpoint between the entry hit and the next surface farther along the ray (exit
+   *  wall or inner part), or a small depth if there is none. Anchored on the entry piece; `normal` is the reversed ray
+   *  direction (a shaped charge fires along the view ray). Same result shape as pick() plus `inside`. */
+  pickInside(clientX, clientY) {
+    const ray = this.rayAt(clientX, clientY);
+    const hits = ray.intersectObject(this.root, true);
+    const inner = hits.find((h) => h.object.userData.inside);
+    if (inner) return { marker: inner.object };
+    const shells = hits.filter((h) => h.object.userData.piece);
+    if (!shells.length) return null;
+    const first = shells[0], next = shells.find((h) => h.distance > first.distance + 0.002);
+    let depth;
+    if (next) depth = (next.distance - first.distance) / 2;
+    else { const [lo, hi] = this.bounds(); depth = Math.min(0.05, lo.distanceTo(hi) / 4); }
+    const world = ray.ray.at(first.distance + depth, new THREE.Vector3());
+    const mesh = first.object, inv = mesh.matrixWorld.clone().invert();
+    const normal = ray.ray.direction.clone().negate().transformDirection(inv);
+    return { piece: mesh.userData.piece, point: mesh.worldToLocal(world.clone()).toArray(), normal: normal.toArray(),
+      world: world.toArray(), inside: true };
+  }
+
+  /** Charge marker on a piece's mesh (moves with it, disappears when the piece breaks). Interior charges (`inside`)
+   *  are translucent spheres drawn on top of the shell (X-ray) so they stay visible and clickable. */
+  addMarker(piece, point, normal, type, inside = false) {
     const n = new THREE.Vector3(...normal).normalize();
-    m.quaternion.setFromUnitVectors(new THREE.Vector3(0, type === "shaped" ? -1 : 1, 0), n);  // cone points inwards
-    m.position.fromArray(point).addScaledVector(n, 0.02);
-    m.castShadow = true;
+    let m;
+    if (inside) {
+      const mat = new THREE.MeshBasicMaterial({ color: type === "shaped" ? 0xff3d00 : 0xff9100, transparent: true, opacity: 0.8,
+        depthTest: false, depthWrite: false });
+      m = new THREE.Mesh(new THREE.SphereGeometry(0.03, 20, 14), mat);
+      m.renderOrder = 999;
+      m.position.fromArray(point);
+      m.userData.inside = true;
+    } else {
+      const geo = type === "shaped" ? new THREE.ConeGeometry(0.025, 0.05, 20) : new THREE.CylinderGeometry(0.022, 0.022, 0.04, 20);
+      const mat = new THREE.MeshStandardMaterial({ color: 0xb3261e, roughness: 0.5, emissive: 0x400000 });
+      m = new THREE.Mesh(geo, mat);
+      m.quaternion.setFromUnitVectors(new THREE.Vector3(0, type === "shaped" ? -1 : 1, 0), n);  // cone points inwards
+      m.position.fromArray(point).addScaledVector(n, 0.02);
+      m.castShadow = true;
+    }
     m.userData.marker = true;
     this.meshFor(piece).add(m);
     return m;
   }
 
+  /** Emphasise one marker (or none): used when hovering its entry in the charge list. */
+  highlightMarker(m) {
+    if (this.hot && this.hot !== m) this.hot.scale.setScalar(1);
+    this.hot = m || null;
+    if (m) m.scale.setScalar(1.6);
+  }
+
   removeMarker(m) {
+    if (this.hot === m) this.hot = null;
     m.removeFromParent();
     m.geometry.dispose();
     m.material.dispose();

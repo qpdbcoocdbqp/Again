@@ -1,0 +1,9 @@
+/* Move tool UI (created by move.js inside #slot-move). */
+#slot-move { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+#slot-move .move-tools, #slot-move .move-actions { display: inline-flex; gap: 4px; }
+#slot-move button { padding: 3px 7px; }
+#slot-move button.active { background: #2f6fed; color: #fff; border-color: #2f6fed; }
+#slot-move kbd { opacity: 0.7; font-size: 0.8em; margin-left: 2px; }
+#slot-move .move-info { font-size: 11px; opacity: 0.75; flex-basis: 100%; max-height: 2.8em; overflow: hidden; }
+#slot-move .move-info:empty { display: none; }
+body[data-tool="move"] canvas { touch-action: none; }

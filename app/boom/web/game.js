@@ -5,6 +5,9 @@ import { loadAsset } from "./assets.js";
 import { DT, Sim } from "./physics.js";
 import { CHARGE_TYPES, pieceId, singleObjectScene, validateScene } from "./scene.js";
 import { View } from "./view.js";
+import { install as installCharges } from "./charges.js";
+import { install as installLibrary } from "./library.js";
+import { install as installMove } from "./move.js";
 
 const SANDBOX = { max_charges: 8, max_yield: 2 };
 const DEFAULT_ASSET = "TV_a01";
@@ -14,10 +17,19 @@ const ui = Object.fromEntries(["asset", "level", "ctype", "yield", "yield-out", 
 
 const G = {
   assets: [], levels: [], level: null, scene: null, sim: null, data: {}, mode: "loading", speed: 1, acc: 0,
-  markers: [], replay: { playing: false, t: 0 }, results: null,
+  markers: [], replay: { playing: false, t: 0 }, results: null, tool: "charge",
 };
 const view = new View($("stage"));
 const rules = () => G.level || SANDBOX;
+
+// Hooks for the feature modules (charges.js, move.js, library.js); see game-plan.md section 12.2.
+const listeners = { mode: [], charges: [], built: [] };
+const clickHandlers = [];
+function emit(event, ...args) {
+  for (const fn of listeners[event]) {
+    try { fn(...args); } catch (e) { console.error(e); }
+  }
+}
 
 function message(text, kind = "info") {
   ui.msg.textContent = text || "";
@@ -43,6 +55,7 @@ function setMode(mode) {
     live: "Boom.",
     done: "Drag the timeline or press Play to watch again. Again = same seed, New seed = a different break.",
   }[mode];
+  emit("mode", mode);
 }
 
 // ---------------------------------------------------------------- scene lifecycle
@@ -57,12 +70,14 @@ async function build(scene, refocus) {
   G.scene = scene;
   view.clear();
   view.sync(G.sim);
-  G.markers = scene.charges.map((c) => view.addMarker(G.sim.pieceById(pieceId(c.object, c.chunk)), c.point, c.normal, c.type));
+  G.markers = scene.charges.map((c) => view.addMarker(G.sim.pieceById(pieceId(c.object, c.chunk)), c.point, c.normal, c.type, c.inside));
   G.replay = { playing: false, t: 0 };
   G.results = null;
   ui.stats.innerHTML = "";
   ui.goal.innerHTML = "";
   if (refocus) view.frame(...view.bounds());
+  emit("built", scene);
+  emit("charges");
 }
 
 async function run(task) {
@@ -135,6 +150,7 @@ function clearCharges() {
   for (const m of G.markers) view.removeMarker(m);
   G.markers = [];
   setMode("aim");
+  emit("charges");
 }
 
 function placeCharge(c) {
@@ -149,18 +165,33 @@ function placeCharge(c) {
   const piece = G.sim.pieceById(pieceId(c.object, c.chunk));
   if (!piece) throw new Error(`no chunk ${c.object}/${c.chunk}`);
   G.scene.charges.push(c);
-  G.markers.push(view.addMarker(piece, c.point, c.normal, c.type));
+  G.markers.push(view.addMarker(piece, c.point, c.normal, c.type, c.inside));
   setMode("aim");
+  emit("charges");
   return true;
 }
 
-function removeCharge(marker) {
-  const i = G.markers.indexOf(marker);
-  if (i < 0) return;
-  view.removeMarker(marker);
+/** Remove charge `i` (index into G.scene.charges and G.markers). Only while aiming. */
+function removeChargeAt(i) {
+  if (G.mode !== "aim" || !(i >= 0 && i < G.markers.length)) return false;
+  view.removeMarker(G.markers[i]);
   G.markers.splice(i, 1);
   G.scene.charges.splice(i, 1);
   setMode("aim");
+  emit("charges");
+  return true;
+}
+
+function removeCharge(marker) { return removeChargeAt(G.markers.indexOf(marker)); }
+
+/** Re-read the downloaded assets from the server and refill the object menu (keeps the selection if it still exists). */
+async function refreshAssets() {
+  const assets = await fetch("/assets.json").then((r) => r.json());
+  G.assets = assets.map((a) => a.name);
+  const keep = ui.asset.value;
+  ui.asset.innerHTML = G.assets.map((a) => `<option>${a}</option>`).join("");
+  if (G.assets.includes(keep)) ui.asset.value = keep;
+  return G.assets;
 }
 
 // ---------------------------------------------------------------- results
@@ -232,6 +263,7 @@ function bindUi() {
   };
   window.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+    if (e.code === "Space" && (e.target.tagName === "BUTTON" || e.target.closest?.("dialog"))) return;  // the focused button's own activation wins
     if (e.code === "Space") { e.preventDefault(); if (G.mode === "aim") detonate(); else if (G.mode === "done") again(); }
   });
 
@@ -240,6 +272,8 @@ function bindUi() {
   canvas.addEventListener("pointerdown", (e) => { down = [e.clientX, e.clientY]; });
   canvas.addEventListener("pointerup", (e) => {
     if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5 || G.mode !== "aim" || e.button !== 0) return;
+    for (const fn of clickHandlers) if (fn(e)) return;  // a feature module handled the click
+    if (G.tool !== "charge") return;
     const hit = view.pick(e.clientX, e.clientY);
     if (!hit) return;
     if (hit.marker) return removeCharge(hit.marker);
@@ -278,11 +312,9 @@ function loop(now) {
 // ---------------------------------------------------------------- start
 async function main() {
   await RAPIER.init();
-  const [assets, levels] = await Promise.all([fetch("/assets.json").then((r) => r.json()), fetch("/levels.json").then((r) => r.json())]);
-  G.assets = assets.map((a) => a.name);
+  const [, levels] = await Promise.all([refreshAssets(), fetch("/levels.json").then((r) => r.json())]);
   G.levels = levels;
   if (!G.assets.length) throw new Error("No asset downloaded under data/.");
-  ui.asset.innerHTML = G.assets.map((a) => `<option>${a}</option>`).join("");
   ui.asset.value = G.assets.includes(DEFAULT_ASSET) ? DEFAULT_ASSET : G.assets[0];
   ui.level.innerHTML = `<option value="">Sandbox</option>` +
     levels.filter((l) => l.scene.objects.every((o) => G.assets.includes(o.asset)))
@@ -290,9 +322,19 @@ async function main() {
   ui.ctype.innerHTML = CHARGE_TYPES.map((t) => `<option>${t}</option>`).join("");
   showYield();
   bindUi();
+  for (const install of [installCharges, installMove, installLibrary]) install(ctx);
   requestAnimationFrame(loop);
   await openSandbox(ui.asset.value);
 }
+
+/** What the feature modules may use (game-plan.md section 12.2). */
+const ctx = {
+  G, view, ui, RAPIER, rules, message, setMode, run, build, reset, openSandbox, placeCharge, removeChargeAt, refreshAssets,
+  on(event, fn) { listeners[event].push(fn); },
+  /** fn(pointerEvent) -> true if it handled a left click on the canvas (then no charge is placed). */
+  onCanvasClick(fn) { clickHandlers.push(fn); },
+  expose(fns) { Object.assign(window.boom, fns); },
+};
 
 // Test hooks (Playwright): drive the game without the mouse.
 window.boom = {
