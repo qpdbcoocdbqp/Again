@@ -3,9 +3,10 @@
 //
 // {
 //   seed: 42,
-//   objects: [{id: "tv1", asset: "TV_a01", pose: {pos: [x, y, z], yaw: degrees}}],
+//   objects: [{id: "tv1", asset: "TV_a01", pose: {pos: [x, y, z], yaw: degrees, rot?: [x, y, z, w]}}],
 //   charges: [{object: "tv1", chunk: "c12", point: [x, y, z], normal: [x, y, z], type: "blast", yield: 1.0}]
 // }
+// Optional charge.inside: true = the point is inside the object (normal = reversed view ray).
 // Charge point and normal are in the asset's own frame (glTF Y-up, meters), on the chunk's surface.
 
 export const CHARGE_TYPES = ["blast", "shaped"];
@@ -33,12 +34,16 @@ export function validateScene(s, assets) {
     ids.add(o.id);
     if (!assets.includes(o.asset)) errs.push(`object ${o.id}: unknown asset ${o.asset}; available: ${assets.join(", ")}`);
     if (!o.pose || !isVec3(o.pose.pos) || !Number.isFinite(o.pose.yaw ?? 0)) errs.push(`object ${o.id}: pose needs pos [x, y, z] and yaw`);
+    const r = o.pose?.rot;  // optional tilt, a unit quaternion [x, y, z, w]; orientation = q_yaw(yaw) * rot
+    if (r !== undefined && !(Array.isArray(r) && r.length === 4 && r.every(Number.isFinite) && Math.abs(Math.hypot(...r) - 1) < 1e-3))
+      errs.push(`object ${o.id}: pose.rot must be a unit quaternion [x, y, z, w]`);
   }
   for (const [i, c] of (s.charges || []).entries()) {
     if (!ids.has(c.object)) errs.push(`charge ${i}: unknown object ${c.object}`);
     if (!CHARGE_TYPES.includes(c.type)) errs.push(`charge ${i}: type must be one of ${CHARGE_TYPES.join(", ")}`);
     if (!(c.yield > 0 && c.yield <= MAX_YIELD)) errs.push(`charge ${i}: yield must be in (0, ${MAX_YIELD}]`);
     if (!isVec3(c.point) || !isVec3(c.normal)) errs.push(`charge ${i}: point and normal must be [x, y, z]`);
+    if (c.inside !== undefined && typeof c.inside !== "boolean") errs.push(`charge ${i}: inside must be true or false`);
   }
   return errs;
 }

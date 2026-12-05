@@ -79,12 +79,31 @@ python -m app.boom.serve              # opens http://127.0.0.1:7880 (needs at le
 python -m app.boom.prepare TV_a01     # optional: build the game data ahead of time (otherwise built on first use)
 python -m tests.test_boom             # data checks (needs TV_a01 and IV_pole_b01)
 python -m tests.test_boom_browser     # plays the game in headless Edge (needs playwright)
+python -m tests.test_boom_library     # library jobs and routes (fake downloads, no network)
+python -m tests.test_boom_library_browser   # the Library dialog in headless Edge
+python -m tests.test_boom_banner_browser    # bottom control banner layout
+python -m tests.test_boom_charges_browser   # undo / remove / inside charges
+python -m tests.test_boom_move_browser      # Move tool: drag, rotate, flip
+python -m tests.test_boom_move_pole_browser # Move tool on the jointed IV pole
+python -m tests.test_boom_library_sync_browser  # Library when the catalog is not synced (temp DB, fake sync)
+python -m tests.test_boom_perf_browser      # frame rate on the real GPU(s), ~300 bodies (~4.5 min)
 ```
 
 Click the object to place charges, detonate (Space), watch the debris fly with the asset's own physics materials
 (density, friction, restitution), then press **Again** to replay the identical explosion or **New seed** for a different
 break. Includes a sandbox and three challenge levels (`app/boom/levels.yaml`). three.js and Rapier are downloaded once
 into `data/_vendor/` (SHA-256 checked). See `game-plan.md`.
+
+Controls live in a banner at the bottom of the screen. Charges: **Undo** (Ctrl+Z), the × on each charge chip, or a
+right/left click on a charge removes it; **Surface / Inside** (key I) places a charge on the surface or inside the
+object (midway between the surface you click and the next one behind it; inside charges show through the shell).
+**Move** tool (key M; C returns to charges): drag an object to slide it, Shift+drag to turn or tip it, **Flip** /
+**Turn** / **Reset pose**; on release the object settles again and its charges move with it.
+
+**Library...** (button under *Object*) searches the local catalog (`data/catalog.db`), downloads an object in the
+background (the server then builds its game data, so a finished download is known to be playable) and loads it with
+one click. If the catalog was never synced the dialog offers **Sync catalog** (1-2 minutes). Downloads write to
+`data/`; the server only accepts same-origin JSON `POST`s (`/download`, `/catalog/sync`) and binds to 127.0.0.1.
 
 ## Structure of each asset
 

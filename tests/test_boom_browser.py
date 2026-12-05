@@ -2,13 +2,14 @@
 Needs data/TV_a01 and data/IV_pole_b01 downloaded and `playwright` installed; skipped otherwise.
 Run: python -m tests.test_boom_browser  (also pytest-compatible). Starts its own server on port 7881."""
 import json
+import os
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 
-PORT = 7881
+PORT = int(os.environ.get("BOOM_TEST_PORT", "7881"))  # other browser tests use other ports, so they can run at once
 URL = f"http://127.0.0.1:{PORT}/"
 CHARGE = """([obj, chunk, type, y]) => {
   const s = boom.chunkSurface(obj, chunk);
@@ -102,39 +103,54 @@ def run_checks(page):
     assert "seed" in page.inner_text("#msg")
 
 
-def test_browser():
+def with_page(checks, port=PORT, viewport=(1000, 700)):
+    """Start the game server on `port`, open the page in headless Edge (software WebGL) and call checks(page, url).
+    Uncaught page errors fail the run. Returns False (skipped) when playwright is not installed."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         print("skipped: playwright is not installed")
-        return
-    server = subprocess.Popen([sys.executable, "-m", "app.boom.serve", "--port", str(PORT)])
+        return False
+    url = f"http://127.0.0.1:{port}/"
+    server = subprocess.Popen([sys.executable, "-m", "app.boom.serve", "--port", str(port)])
     try:
         for _ in range(100):
             try:
-                urllib.request.urlopen(URL + "assets.json", timeout=1)
+                urllib.request.urlopen(url + "assets.json", timeout=1)
                 break
             except OSError:
                 time.sleep(0.2)
-        # only the documented GET routes exist: no HEAD/GET fallback to files under the working directory
-        for method, path in (("HEAD", "pyproject.toml"), ("GET", "pyproject.toml"), ("GET", "web/../serve.py")):
-            try:
-                code = urllib.request.urlopen(urllib.request.Request(URL + path, method=method), timeout=5).status
-            except urllib.error.HTTPError as e:
-                code = e.code
-            assert code >= 400, (method, path, code)
         with sync_playwright() as p:
             browser = p.chromium.launch(channel="msedge", headless=True,
                                         args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])
-            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]})
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
-            run_checks(page)
+            checks(page, url)
             browser.close()
             assert not errors, json.dumps(errors)
     finally:
         server.terminate()
         server.wait(10)
+    return True
+
+
+def check_routes(url):
+    """Only the documented GET routes exist: no HEAD/GET fallback to files under the working directory."""
+    for method, path in (("HEAD", "pyproject.toml"), ("GET", "pyproject.toml"), ("GET", "web/../serve.py")):
+        try:
+            code = urllib.request.urlopen(urllib.request.Request(url + path, method=method), timeout=5).status
+        except urllib.error.HTTPError as e:
+            code = e.code
+        assert code >= 400, (method, path, code)
+
+
+def test_browser():
+    def checks(page, url):
+        check_routes(url)
+        run_checks(page)
+
+    with_page(checks)
 
 
 if __name__ == "__main__":

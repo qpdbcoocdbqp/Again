@@ -1,0 +1,20 @@
+/* Charge management UI (charges.js), placed in #slot-charges. */
+#slot-charges .ch-row { display: flex; gap: 6px; align-items: center; justify-content: space-between; margin: 2px 0; }
+#slot-charges .ch-seg { display: inline-flex; }
+#slot-charges .ch-seg button { border-radius: 0; padding: 3px 8px; }
+#slot-charges .ch-seg button:first-child { border-radius: 5px 0 0 5px; }
+#slot-charges .ch-seg button:last-child { border-radius: 0 5px 5px 0; margin-left: -1px; }
+#slot-charges .ch-seg button.on { background: #a3271f; border-color: #c0392b; font-weight: 600; }
+#slot-charges .ch-undo { padding: 3px 8px; }
+#slot-charges .ch-list { display: flex; flex-wrap: nowrap; gap: 4px; margin: 2px 0; padding-bottom: 2px; overflow-x: auto; min-width: 0; }
+#slot-charges .ch-list.empty { display: none; }
+#slot-charges .chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 2px 1px 6px; border: 1px solid #4a4e57;
+  border-radius: 999px; background: #2a2d33; font-size: 11px; white-space: nowrap; flex: none; }
+#slot-charges .chip:hover { border-color: #ffb74d; }
+#slot-charges .chip.in { border-color: #c77700; }
+#slot-charges .chip b { color: #ffb74d; }
+#slot-charges .chip i { font-style: normal; font-size: 10px; padding: 0 5px; border-radius: 999px; background: #c77700; color: #fff; }
+#slot-charges .chip .x { padding: 0 6px; border: 0; border-radius: 999px; background: transparent; font-size: 14px; line-height: 16px; }
+#slot-charges .chip .x:hover:not(:disabled) { background: #a3271f; }
+#slot-charges { display: block; min-width: 0; }
+#slot-charges:empty { display: none; }

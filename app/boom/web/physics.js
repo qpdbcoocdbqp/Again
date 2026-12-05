@@ -24,6 +24,7 @@ const MAX_SPIN = 40;                    // rad/s                   // linear dam
 const V_DETACH = 1.5;                   // m/s, a chunk this fast leaves its rigid body
 const V_JOINT_BREAK = 3;                // m/s, relative speed at which a joint snaps
 const JOINT_KEEP_MASS = 0.9;            // a joint also fails when either body keeps less than this share of its mass
+const FLOOR_SINK = 0.05;                // m: a body whose lowest point is deeper under the floor than this is lifted out
 const SAFE_SPEED = 40, SAFE_SPIN = 120; // m/s, rad/s: hard limits that keep a solver blow-up from ruining a run
 const MAX_SPLIT = { glass: 24, other: 10 };  // most pieces one chunk breaks into
 const SHAPED_COS = Math.cos(Math.PI / 6), SHAPED_IN = 3, SHAPED_OUT = 0.15;  // shaped charge: 30 degree cone
@@ -41,6 +42,15 @@ const arr = (v) => [v.x, v.y, v.z];
 const vec = (a) => ({ x: a[0], y: a[1], z: a[2] });
 const byKey = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const spinDamping = (radius) => (radius < 0.03 ? 1.0 : radius < 0.1 ? 0.3 : 0.05);
+
+/** Hamilton product a * b of quaternions given as {x, y, z, w} or [x, y, z, w]; returns {x, y, z, w}. */
+function quatMul(a, b) {
+  const [ax, ay, az, aw] = Array.isArray(a) ? a : [a.x, a.y, a.z, a.w], [bx, by, bz, bw] = Array.isArray(b) ? b : [b.x, b.y, b.z, b.w];
+  const n = Math.hypot(bx, by, bz, bw);  // rot is normalised here so rounding in stored poses cannot skew the body
+  const [x, y, z, w] = [bx / n, by / n, bz / n, bw / n];
+  return { x: aw * x + ax * w + ay * z - az * y, y: aw * y - ax * z + ay * w + az * x,
+    z: aw * z + ax * y - ay * x + az * w, w: aw * w - ax * x - ay * y - az * z };
+}
 
 /** Rotate vector v by quaternion q ({x, y, z, w}). */
 function rotate(q, v) {
@@ -108,10 +118,15 @@ export class Sim {
 
   addObject(o, A) {
     const R = this.R, yaw = ((o.pose.yaw || 0) * Math.PI) / 180;
-    const q = { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
-    const [lo, hi] = A.physics.bbox;
-    const c = rotate(q, [(lo[0] + hi[0]) / 2, 0, (lo[2] + hi[2]) / 2]);  // the footprint centre goes to pose.pos
-    const t = [o.pose.pos[0] - c[0], o.pose.pos[1] - lo[1] + 0.002, o.pose.pos[2] - c[2]];
+    let q = { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
+    const [lo, hi] = A.physics.bbox, rot = o.pose.rot;
+    if (rot) q = quatMul(q, rot);  // orientation = q_yaw(yaw) * rot
+    const c = rotate(q, [(lo[0] + hi[0]) / 2, rot ? (lo[1] + hi[1]) / 2 : 0, (lo[2] + hi[2]) / 2]);  // footprint centre -> pose.pos
+    let minY = lo[1];
+    if (rot) {  // tilted: the lowest point is a corner of the rotated bounding box
+      minY = Math.min(...[lo, hi].flatMap((X) => [lo, hi].flatMap((Y) => [lo, hi].map((Z) => rotate(q, [X[0], Y[1], Z[2]])[1]))));
+    }
+    const t = [o.pose.pos[0] - c[0], o.pose.pos[1] - minY + 0.002, o.pose.pos[2] - c[2]];
     this.objects.set(o.id, { origin: o.pose.pos, asset: A });
     const wraps = A.physics.bodies.map((b) => {
       const rb = this.world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t).setRotation(q)
@@ -177,11 +192,27 @@ export class Sim {
   tick() {
     this.world.step(this.events, this.hooks);
     this.steps++;
+    this.liftFromFloor();
     if (this.phase === "live") {
       for (const w of this.order) this.limitSpeed(w.rb);
       const ke = this.record();
       this.quiet = ke < Math.max(QUIET_ENERGY * this.peakKE, 0.01) ? this.quiet + 1 : 0;
       if (this.frames.length > MAX_LIVE_STEPS || this.quiet >= QUIET_STEPS) this.phase = "done";
+    }
+  }
+
+  /** Safety net: a thin, tilted hull can lose its ground contact (the manifold flips between the plate's ends and the
+   *  solver pushes with ~0 impulse) and then falls through the 0.5 m floor. Such a body is put back on the floor and
+   *  stops falling. Only bodies whose centre is already below the floor are checked, so the common case costs nothing. */
+  liftFromFloor() {
+    for (const w of this.bodies.values()) {
+      if (w.rb.worldCom().y > -FLOOR_SINK / 2) continue;
+      let low = Infinity;
+      for (const p of w.pieces) for (let i = 1; i < p.hull.length; i += 3) low = Math.min(low, toWorld(w.rb, [p.hull[i - 1], p.hull[i], p.hull[i + 1]])[1]);
+      if (low > -FLOOR_SINK) continue;
+      const t = w.rb.translation(), v = w.rb.linvel();
+      w.rb.setTranslation({ x: t.x, y: t.y - low, z: t.z }, true);
+      if (v.y < 0) w.rb.setLinvel({ x: v.x, y: 0, z: v.z }, true);
     }
   }
 
