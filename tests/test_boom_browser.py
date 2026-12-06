@@ -53,7 +53,7 @@ def run_checks(page):
     assert page.evaluate("boom.poses()") != first
 
     # 4. multi-object scene: ids are prefixed, and how tv2 breaks does not depend on tv1 being there
-    far = {"pos": [6, 0, 0], "yaw": 30}
+    far = {"pos": [4, 0, 0], "yaw": 30}
     page.evaluate("s => boom.openScene(s)", tv_scene([{"id": "tv2", "asset": "TV_a01", "pose": far}]))
     page.evaluate(CHARGE, ["tv2", "c0", "blast", 0.5])
     page.evaluate("boom.detonate(); boom.finish()")

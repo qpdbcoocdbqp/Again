@@ -2,16 +2,17 @@
 // Turn and Reset pose. Dragging only previews (moves the body groups); on release the new pose is written into the
 // scene (pose.pos, pose.yaw, pose.rot) and the scene is rebuilt so the object settles again from there.
 import * as THREE from "three";
+import { clampToRoom } from "./scene.js";
 
 const UP = new THREE.Vector3(0, 1, 0);
 const DRAG_PX = 5;          // below this the gesture is a click (selects the object), not a drag
 const ROT_RAD_PER_PX = 0.01;
+const WALL_GAP = 0.3;       // m: a moved object's centre stays at least its half size plus this from the walls
 
 export function install(ctx) {
   const { G, view } = ctx;
   const canvas = view.renderer.domElement;
   const ray = new THREE.Raycaster();
-  let selected = null;      // object id the buttons act on
   let initial = new Map();  // object id -> pose at scene start (for "Reset pose")
   let initialScene = null;
   let drag = null;
@@ -26,6 +27,7 @@ export function install(ctx) {
     <button type="button" data-act="flip" title="Tip the object 90 degrees over its side as seen from the camera">Flip</button>
     <button type="button" data-act="turn" title="Turn the object 90 degrees about the vertical axis">Turn</button>
     <button type="button" data-act="reset" title="Back to the pose the scene started with">Reset pose</button>
+    <button type="button" data-act="remove" title="Take the selected object (and its charges) out of the scene">Remove</button>
   </div>
   <div class="move-info"></div>`;
   const toolBtns = [...slot.querySelectorAll("[data-tool]")], actBtns = [...slot.querySelectorAll("[data-act]")];
@@ -35,14 +37,34 @@ export function install(ctx) {
     document.body.dataset.tool = G.tool;
     for (const b of toolBtns) b.classList.toggle("active", b.dataset.tool === G.tool);
     for (const b of actBtns) b.disabled = G.mode !== "aim";
-    info.textContent = G.tool !== "move" ? "" : selected ? `Selected: ${selected}. Drag = slide, Shift+drag = turn / tip.` : "Click an object to select it.";
+    slot.querySelector('[data-act="remove"]').disabled = !["aim", "done"].includes(G.mode) || !!G.level || (G.scene?.objects.length ?? 0) < 2;
+    info.textContent = G.tool !== "move" ? "" : G.selected ? `Selected: ${G.selected}. Drag = slide, Shift+drag = turn / tip.` : "Click an object to select it.";
     if (G.tool !== "move" || G.mode !== "aim") canvas.style.cursor = "";
+    showSelection();
+  }
+
+  /** Blue box around the selected object while the Move tool is active (hidden during a drag). */
+  let outline = null;
+  function showSelection() {
+    if (outline) {
+      view.scene.remove(outline);
+      outline.geometry.dispose();
+      outline.material.dispose();
+      outline = null;
+    }
+    if (G.tool !== "move" || G.mode !== "aim" || drag || !G.sim || !G.selected) return;
+    const b = new THREE.Box3();
+    for (const w of bodiesOf(G.selected)) { const g = view.groups.get(w); if (g) b.expandByObject(g); }
+    if (b.isEmpty()) return;
+    outline = new THREE.Box3Helper(b, 0x2f6fed);
+    view.scene.add(outline);
   }
   function setTool(tool) { G.tool = tool; refresh(); }
   for (const b of toolBtns) b.onclick = () => setTool(b.dataset.tool);
   slot.querySelector('[data-act="flip"]').onclick = () => flip();
   slot.querySelector('[data-act="turn"]').onclick = () => turn();
   slot.querySelector('[data-act="reset"]').onclick = () => resetPose();
+  slot.querySelector('[data-act="remove"]').onclick = () => removeObject();
   window.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
     if (e.code === "KeyC") setTool("charge");
@@ -56,7 +78,12 @@ export function install(ctx) {
       initialScene = scene;
       initial = new Map(scene.objects.map((o) => [o.id, structuredClone(o.pose)]));
     }
-    if (!scene.objects.some((o) => o.id === selected)) selected = scene.objects.length === 1 ? scene.objects[0].id : null;
+    // objects added to / removed from this scene (objects.js, Remove): an added one starts where it was put; a removed
+    // id is forgotten, so an id reused by a later Add does not reset to the old object's pose
+    const ids = new Set(scene.objects.map((o) => o.id));
+    for (const id of [...initial.keys()]) if (!ids.has(id)) initial.delete(id);
+    for (const o of scene.objects) if (!initial.has(o.id)) initial.set(o.id, structuredClone(o.pose));
+    if (!scene.objects.some((o) => o.id === G.selected)) G.selected = scene.objects.length === 1 ? scene.objects[0].id : null;
     refresh();
   });
 
@@ -88,7 +115,9 @@ export function install(ctx) {
     if (yaw > Math.PI) yaw -= 2 * Math.PI;
     const rot = new THREE.Quaternion().setFromAxisAngle(UP, -yaw).multiply(qn).normalize();
     if (rot.w < 0) rot.set(-rot.x, -rot.y, -rot.z, -rot.w);
-    const pose = { pos: [centre.x + d.x, o.pose.pos[1], centre.z + d.z], yaw: (yaw * 180) / Math.PI };
+    const [lo, hi] = G.sim.objects.get(id).asset.physics.bbox, half = Math.hypot(hi[0] - lo[0], hi[2] - lo[2]) / 2;
+    const pos = clampToRoom(G.scene, [centre.x + d.x, o.pose.pos[1], centre.z + d.z], half + WALL_GAP);
+    const pose = { pos, yaw: (yaw * 180) / Math.PI };
     if (Math.hypot(rot.x, rot.y, rot.z) > 1e-6) pose.rot = rot.toArray();
     return pose;
   }
@@ -99,14 +128,14 @@ export function install(ctx) {
     if (!o || G.mode !== "aim") return Promise.resolve(false);
     const before = o.pose;
     o.pose = pose;
-    selected = id;
+    G.selected = id;
     return ctx.run(async () => { await ctx.build(G.scene, false); ctx.setMode("aim"); }).then((ok) => {
       if (!ok) o.pose = before;  // the build failed and run() kept the old sim: keep the scene in step with it
       return ok;
     });
   }
 
-  const target = (id) => id ?? selected ?? (G.scene?.objects.length === 1 ? G.scene.objects[0].id : null);
+  const target = (id) => id ?? G.selected ?? (G.scene?.objects.length === 1 ? G.scene.objects[0].id : null);
   function need(id) {
     if (!id) ctx.message("Click an object with the Move tool first.", "error");
     return !!id && G.mode === "aim";
@@ -114,6 +143,24 @@ export function install(ctx) {
   const flip = (id) => need((id = target(id))) && applyPose(id, composePose(id, new THREE.Quaternion().setFromAxisAngle(cameraRight(), Math.PI / 2), new THREE.Vector3()));
   const turn = (id) => need((id = target(id))) && applyPose(id, composePose(id, new THREE.Quaternion().setFromAxisAngle(UP, Math.PI / 2), new THREE.Vector3()));
   const resetPose = (id) => need((id = target(id))) && applyPose(id, structuredClone(initial.get(id)));
+
+  /** Take object `id` (default: the selected one) and its charges out of the scene. Sandbox only; never the last one. */
+  async function removeObject(id) {
+    id = target(id);
+    if (G.mode === "done" && id && !(await ctx.reset())) return false;  // back to the scene before the explosion
+    if (!need(id) || G.level) return false;
+    if (G.scene.objects.length < 2) {
+      ctx.message("The last object cannot be removed.", "error");
+      return false;
+    }
+    const { objects, charges } = G.scene;
+    G.scene.objects = objects.filter((o) => o.id !== id);
+    G.scene.charges = charges.filter((c) => c.object !== id);
+    return ctx.run(async () => { await ctx.build(G.scene, false); ctx.setMode("aim"); }).then((ok) => {
+      if (!ok) Object.assign(G.scene, { objects, charges });  // the old sim is still shown: keep the scene in step
+      return ok;
+    });
+  }
 
   // ---------------------------------------------------------------- mouse
   /** {id, point} of the object under the pointer (world hit point), or null. */
@@ -148,6 +195,7 @@ export function install(ctx) {
     };
     view.controls.enabled = false;
     canvas.style.cursor = "grabbing";
+    showSelection();
   }, true);
 
   window.addEventListener("pointermove", (e) => {
@@ -183,7 +231,7 @@ export function install(ctx) {
     drag = null;
     view.controls.enabled = true;
     canvas.style.cursor = "grab";
-    selected = d.id;
+    G.selected = d.id;
     refresh();
     if (d.moved && commit && G.mode === "aim" && G.scene?.objects.some((o) => o.id === d.id)) applyPose(d.id, composePose(d.id, d.D, d.d));
     else if (d.moved) for (const s of d.saved) { s.g.position.copy(s.p); s.g.quaternion.copy(s.q); }
@@ -195,7 +243,7 @@ export function install(ctx) {
   ctx.onCanvasClick((e) => {
     if (G.tool !== "move") return false;
     const hit = hitObject(e);
-    if (hit) { selected = hit.id; refresh(); }
+    if (hit) { G.selected = hit.id; refresh(); }
     return true;
   });
 
@@ -207,7 +255,7 @@ export function install(ctx) {
   };
   ctx.expose({
     setTool,
-    selected: () => selected,
+    selected: () => G.selected,
     objectBox: box,
     /** Client coordinates of a point on the object's surface (ray from the camera to `at`, default its box centre). */
     screenPoint(id, at) {
@@ -225,6 +273,7 @@ export function install(ctx) {
     flip: (id) => flip(id),
     turn: (id) => turn(id),
     resetPose: (id) => resetPose(id),
+    removeObject: (id) => removeObject(id),
   });
   refresh();
 }

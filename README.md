@@ -86,12 +86,13 @@ python -m tests.test_boom_charges_browser   # undo / remove / inside charges
 python -m tests.test_boom_move_browser      # Move tool: drag, rotate, flip
 python -m tests.test_boom_move_pole_browser # Move tool on the jointed IV pole
 python -m tests.test_boom_library_sync_browser  # Library when the catalog is not synced (temp DB, fake sync)
+python -m tests.test_boom_room_browser      # walls / ceiling keep debris in; multi-object scenes and levels
 python -m tests.test_boom_perf_browser      # frame rate on the real GPU(s), ~300 bodies (~4.5 min)
 ```
 
 Click the object to place charges, detonate (Space), watch the debris fly with the asset's own physics materials
 (density, friction, restitution), then press **Again** to replay the identical explosion or **New seed** for a different
-break. Includes a sandbox and three challenge levels (`app/boom/levels.yaml`). three.js and Rapier are downloaded once
+break. Includes a sandbox and five challenge levels (`app/boom/levels.yaml`), two of them with several objects. three.js and Rapier are downloaded once
 into `data/_vendor/` (SHA-256 checked). See `game-plan.md`.
 
 Controls live in a banner at the bottom of the screen. Charges: **Undo** (Ctrl+Z), the × on each charge chip, or a
@@ -99,6 +100,13 @@ right/left click on a charge removes it; **Surface / Inside** (key I) places a c
 object (midway between the surface you click and the next one behind it; inside charges show through the shell).
 **Move** tool (key M; C returns to charges): drag an object to slide it, Shift+drag to turn or tip it, **Flip** /
 **Turn** / **Reset pose**; on release the object settles again and its charges move with it.
+
+Everything happens in a closed room (default 12 × 12 m, 4 m high; a scene or level may set its own `room`): the floor,
+four walls and the ceiling are colliders, so debris bounces off them and stays inside. The walls are drawn from the
+inside only, so a camera outside the room looks straight in. **Add** (under *Object*) puts another object into the
+sandbox scene on the free floor spot nearest the centre (up to 8 objects); the Move tool's **Remove** takes the selected
+object and its charges out again. One explosion acts on every object, and the results list each object's pieces and
+spread.
 
 **Library...** (button under *Object*) searches the local catalog (`data/catalog.db`), downloads an object in the
 background (the server then builds its game data, so a finished download is known to be playable) and loads it with

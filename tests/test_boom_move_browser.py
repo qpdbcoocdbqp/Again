@@ -168,12 +168,22 @@ def checks(page, url):
     before = [p for p in page.evaluate("boom.poses()") if p[0].startswith("tv1/")]
     assert page.evaluate("boom.setPose('tv2', {pos: [5, 0, 1.0], yaw: 40})") is True
     settled(page)
-    after = [p for p in page.evaluate("boom.poses()") if p[0].startswith("tv1/")]
-    assert before and before == after, "tv1 changed when tv2 moved"
+    # tv1 is not moved: same bodies, poses within 2 cm / ~2 degrees. Not bit-identical: Rapier orders the contact
+    # constraints of the whole world together, so where tv2 rests changes tv1's solver order, and tv1 (still rocking
+    # slightly when the 5 s settle ends) lands up to ~1 cm differently. That was so before the room too (tv1 alone vs
+    # next to a TV: 8.8 mm); the room's wall colliders only changed which tv2 poses happen to give the same order.
+    def drift(now):
+        assert [p[0] for p in now] == [p[0] for p in before], "tv1 broke up when tv2 moved"
+        return max(abs(x - y) for p, q in zip(now, before) for x, y in zip(p[1:], q[1:]))
+    def tv1():
+        return [p for p in page.evaluate("boom.poses()") if p[0].startswith("tv1/")]
+    d_move = drift(tv1())
+    assert before and d_move < 0.02, ("tv1 changed when tv2 moved", d_move)
     page.evaluate("boom.flip('tv2')")
     settled(page)
-    assert [p for p in page.evaluate("boom.poses()") if p[0].startswith("tv1/")] == before
-    print("  two TVs: tv1 poses unchanged after moving and flipping tv2")
+    d_flip = drift(tv1())
+    assert d_flip < 0.02, ("tv1 changed when tv2 flipped", d_flip)
+    print(f"  two TVs: tv1 stays put when tv2 moves / flips (largest pose change {max(d_move, d_flip) * 1000:.1f} mm)")
 
 
 def test_move_browser():
