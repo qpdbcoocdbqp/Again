@@ -39,6 +39,27 @@ function floorTexture(renderer) {
   return tex;
 }
 
+/** Painted plaster: faint mottling and a dark skirting board at the bottom (one texture across each wall). */
+function wallTexture(renderer) {
+  const N = 256, c = document.createElement("canvas");
+  c.width = c.height = N;
+  const g = c.getContext("2d");
+  g.fillStyle = "rgb(214,210,202)";
+  g.fillRect(0, 0, N, N);
+  let s = 777;
+  const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  for (let k = 0; k < 3000; k++) {
+    const v = 190 + Math.floor(rnd() * 40);
+    g.fillStyle = `rgba(${v},${v - 3},${v - 8},0.18)`;
+    g.fillRect(rnd() * N, rnd() * N, 3, 3);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return tex;
+}
+
 export class View {
   constructor(container) {
     const r = (this.renderer = new THREE.WebGLRenderer({ antialias: true }));
@@ -69,6 +90,9 @@ export class View {
     ground.receiveShadow = true;
     s.add(ground);
 
+    this.wallTex = wallTexture(r);
+    this.room = null;  // Group of the walls and ceiling
+
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.01, 300);
     this.controls = new OrbitControls(this.camera, r.domElement);
     this.controls.enableDamping = true;
@@ -90,6 +114,48 @@ export class View {
     this.renderer.domElement.style.height = "100%";
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+  }
+
+  /** Walls and ceiling of the scene's room ({size_m: [x, z], height_m}, centred on the origin). They are drawn from the
+   *  inside only (back faces), so a camera outside the room looks straight through the near walls into it, and they
+   *  cast no shadow, so the sun still lights the room. */
+  setRoom(room) {
+    const key = JSON.stringify(room);
+    if (this.room?.userData.key === key) return;
+    if (this.room) {
+      this.scene.remove(this.room);
+      this.room.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.map?.dispose(); o.material.dispose(); } });
+    }
+    const [sx, sz] = room.size_m, H = room.height_m, g = (this.room = new THREE.Group());
+    g.userData.key = key;
+    const plaster = (w, h) => {
+      const map = this.wallTex.clone();
+      map.repeat.set(w / 2, h / 2);
+      map.needsUpdate = true;
+      return new THREE.MeshStandardMaterial({ map, roughness: 0.95, metalness: 0, side: THREE.BackSide });
+    };
+    const wall = (w, h, pos, rotY) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), plaster(w, h));
+      m.position.set(...pos);
+      m.rotation.y = rotY;
+      m.receiveShadow = true;
+      g.add(m);
+      const skirt = new THREE.Mesh(new THREE.PlaneGeometry(w, 0.1), new THREE.MeshStandardMaterial({ color: 0x5b5650, roughness: 0.7, side: THREE.BackSide }));
+      skirt.position.set(pos[0], 0.05, pos[2]);
+      skirt.rotation.y = rotY;
+      skirt.translateZ(-0.002);  // just in front of the wall, on the room side (the back side faces the room)
+      g.add(skirt);
+    };
+    // PlaneGeometry faces +z; BackSide shows its back, so each wall's +z points out of the room
+    wall(sx, H, [0, H / 2, -sz / 2], Math.PI);
+    wall(sx, H, [0, H / 2, sz / 2], 0);
+    wall(sz, H, [-sx / 2, H / 2, 0], -Math.PI / 2);
+    wall(sz, H, [sx / 2, H / 2, 0], Math.PI / 2);
+    const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(sx, sz).rotateX(-Math.PI / 2), plaster(sx, sz));
+    ceiling.position.y = H;  // faces up: from inside the room its back side shows
+    ceiling.material.color.setScalar(1.08);
+    g.add(ceiling);
+    this.scene.add(g);
   }
 
   /** Point the camera at a box (world, [lo, hi]) and fit the sun's shadow to `extent` m around it. */

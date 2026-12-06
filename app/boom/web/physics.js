@@ -5,7 +5,7 @@
 // fixed time step, seeded randomness per object, sorted iteration, and Rapier's deterministic build.
 import { MIN_COLLIDER_THICKNESS, fracture, hullPoints } from "./fracture.js";
 import { rngFor } from "./rng.js";
-import { pieceId } from "./scene.js";
+import { pieceId, roomOf } from "./scene.js";
 
 export const DT = 1 / 120;              // s, fixed step
 export const MAX_SETTLE_STEPS = 600;    // before the player aims, objects settle on the ground (at most 5 s)
@@ -25,6 +25,7 @@ const V_DETACH = 1.5;                   // m/s, a chunk this fast leaves its rig
 const V_JOINT_BREAK = 3;                // m/s, relative speed at which a joint snaps
 const JOINT_KEEP_MASS = 0.9;            // a joint also fails when either body keeps less than this share of its mass
 const FLOOR_SINK = 0.05;                // m: a body whose lowest point is deeper under the floor than this is lifted out
+const WALL = 0.5;                       // m, half thickness of the floor, walls and ceiling (thick: fast debris cannot skip them)
 const SAFE_SPEED = 40, SAFE_SPIN = 120; // m/s, rad/s: hard limits that keep a solver blow-up from ruining a run
 const MAX_SPLIT = { glass: 24, other: 10 };  // most pieces one chunk breaks into
 const SHAPED_COS = Math.cos(Math.PI / 6), SHAPED_IN = 3, SHAPED_OUT = 0.15;  // shaped charge: 30 degree cone
@@ -89,8 +90,8 @@ export class Sim {
       filterContactPair: (c1, c2) => this.filterPair(c1, c2),
       filterIntersectionPair: () => true,
     };
-    const ground = this.world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(0, -0.5, 0));
-    this.ground = this.world.createCollider(R.ColliderDesc.cuboid(1000, 0.5, 1000).setFriction(0.8).setRestitution(0.1), ground);
+    this.statics = new Set();   // collider handles of the floor, walls and ceiling: they always collide
+    this.buildRoom(roomOf(scene));
     for (const o of scene.objects) this.addObject(o, assets[o.asset]);
     this.order = [...this.bodies.values()];
     for (const w of this.order) w.radius = Math.max(...w.pieces.map((p) => p.m.radius));
@@ -104,11 +105,29 @@ export class Sim {
 
   free() { this.events.free(); this.world.free(); }
 
+  /** Floor, four walls and a ceiling: a closed box that keeps every piece in the room. */
+  buildRoom(room) {
+    const R = this.R, [sx, sz] = room.size_m, H = room.height_m, hx = sx / 2, hz = sz / 2;
+    this.room = { hx, hz, H };
+    const box = (x, y, z, ex, ey, ez, friction) => {
+      const rb = this.world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(x, y, z));
+      const c = this.world.createCollider(R.ColliderDesc.cuboid(ex, ey, ez).setFriction(friction).setRestitution(0.1), rb);
+      this.statics.add(c.handle);
+      return c;
+    };
+    this.ground = box(0, -WALL, 0, 1000, WALL, 1000, 0.8);  // as large as before the room existed: same contacts, same runs
+    box(0, H + WALL, 0, hx + 2 * WALL, WALL, hz + 2 * WALL, 0.5);           // ceiling
+    box(hx + WALL, H / 2, 0, WALL, H / 2 + 2 * WALL, hz + 2 * WALL, 0.5);   // walls
+    box(-hx - WALL, H / 2, 0, WALL, H / 2 + 2 * WALL, hz + 2 * WALL, 0.5);
+    box(0, H / 2, hz + WALL, hx + 2 * WALL, H / 2 + 2 * WALL, WALL, 0.5);
+    box(0, H / 2, -hz - WALL, hx + 2 * WALL, H / 2 + 2 * WALL, WALL, 0.5);
+  }
+
   // Convex hulls of neighbouring pieces overlap (a back cover's hull contains the electronics behind it). Pairs whose
   // bounding boxes overlap right when a piece is created would be pushed apart violently, so they never collide.
   filterPair(c1, c2) {
-    const ok = this.R.SolverFlags.COMPUTE_IMPULSE, g = this.ground.handle;
-    if (c1 === g || c2 === g) return ok;
+    const ok = this.R.SolverFlags.COMPUTE_IMPULSE;
+    if (this.statics.has(c1) || this.statics.has(c2)) return ok;
     const key = c1 < c2 ? `${c1}:${c2}` : `${c2}:${c1}`;
     if (this.ignored.has(key)) return null;
     const born = Math.max(this.spawn.get(c1) ?? -10, this.spawn.get(c2) ?? -10);
@@ -193,6 +212,7 @@ export class Sim {
     this.world.step(this.events, this.hooks);
     this.steps++;
     this.liftFromFloor();
+    this.keepInRoom();
     if (this.phase === "live") {
       for (const w of this.order) this.limitSpeed(w.rb);
       const ke = this.record();
@@ -213,6 +233,31 @@ export class Sim {
       const t = w.rb.translation(), v = w.rb.linvel();
       w.rb.setTranslation({ x: t.x, y: t.y - low, z: t.z }, true);
       if (v.y < 0) w.rb.setLinvel({ x: v.x, y: 0, z: v.z }, true);
+    }
+  }
+
+  /** Same safety net for the walls and the ceiling: a body whose centre got through one is put back against it, its
+   *  speed into the wall reversed and halved. Costs nothing while every centre is inside the room. */
+  keepInRoom() {
+    const { hx, hz, H } = this.room;
+    for (const w of this.bodies.values()) {
+      const c = w.rb.worldCom();
+      if (Math.abs(c.x) <= hx && Math.abs(c.z) <= hz && c.y <= H) continue;
+      const pts = [];
+      for (const p of w.pieces) for (let i = 2; i < p.hull.length; i += 3) pts.push(toWorld(w.rb, [p.hull[i - 2], p.hull[i - 1], p.hull[i]]));
+      if (!pts.length) continue;
+      const t = arr(w.rb.translation()), v = arr(w.rb.linvel());
+      // per axis: push back by the deepest point's overshoot (k: axis, lim: wall position, s: side)
+      for (const [k, lim] of [[0, hx], [2, hz], [1, H]]) {
+        for (const s of k === 1 ? [1] : [1, -1]) {
+          if (s * arr(c)[k] <= lim) continue;
+          const over = Math.max(...pts.map((p) => s * p[k])) - lim;
+          if (over > 0) t[k] -= s * over;
+          if (s * v[k] > 0) v[k] *= -0.5;
+        }
+      }
+      w.rb.setTranslation(vec(t), true);
+      w.rb.setLinvel(vec(v), true);
     }
   }
 
@@ -404,8 +449,8 @@ export class Sim {
     const all = summarize(rows);
     return {
       ...all, objects, peak_kinetic_J: this.peakKE, seconds: this.frames.length * DT,
-      partPieces: (kind) => this.pieces().filter((p) => p.part.kind === kind).length,
-      bodyDistance: (match) => Math.max(0, ...rows.filter((r) => r.w.path.includes(match)).map((r) => r.d)),
+      partPieces: (kind, objectId) => this.pieces().filter((p) => p.part.kind === kind && (!objectId || p.objectId === objectId)).length,
+      bodyDistance: (match, objectId) => Math.max(0, ...rows.filter((r) => r.w.path.includes(match) && (!objectId || r.w.objectId === objectId)).map((r) => r.d)),
     };
   }
 

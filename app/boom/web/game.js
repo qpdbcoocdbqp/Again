@@ -3,11 +3,12 @@ import * as RAPIER from "/vendor/rapier/rapier.mjs";
 import * as THREE from "three";
 import { loadAsset } from "./assets.js";
 import { DT, Sim } from "./physics.js";
-import { CHARGE_TYPES, pieceId, singleObjectScene, validateScene } from "./scene.js";
+import { CHARGE_TYPES, pieceId, roomOf, singleObjectScene, validateScene } from "./scene.js";
 import { View } from "./view.js";
 import { install as installCharges } from "./charges.js";
 import { install as installLibrary } from "./library.js";
 import { install as installMove } from "./move.js";
+import { install as installObjects } from "./objects.js";
 
 const SANDBOX = { max_charges: 8, max_yield: 2 };
 const DEFAULT_ASSET = "TV_a01";
@@ -17,7 +18,7 @@ const ui = Object.fromEntries(["asset", "level", "ctype", "yield", "yield-out", 
 
 const G = {
   assets: [], levels: [], level: null, scene: null, sim: null, data: {}, mode: "loading", speed: 1, acc: 0,
-  markers: [], replay: { playing: false, t: 0 }, results: null, tool: "charge",
+  markers: [], replay: { playing: false, t: 0 }, results: null, tool: "charge", selected: null,
 };
 const view = new View($("stage"));
 const rules = () => G.level || SANDBOX;
@@ -51,7 +52,7 @@ function setMode(mode) {
   ui.charges.textContent = G.scene ? `${G.scene.charges.length} / ${rules().max_charges}` : "";
   ui.hint.textContent = {
     loading: "Loading…",
-    aim: "Click the object to place a charge; click a charge to remove it. Drag to orbit, scroll to zoom.",
+    aim: "Click an object to place a charge; click a charge to remove it. Drag to orbit, scroll to zoom.",
     live: "Boom.",
     done: "Drag the timeline or press Play to watch again. Again = same seed, New seed = a different break.",
   }[mode];
@@ -69,6 +70,7 @@ async function build(scene, refocus) {
   G.sim = sim;
   G.scene = scene;
   view.clear();
+  view.setRoom(roomOf(scene));
   view.sync(G.sim);
   G.markers = scene.charges.map((c) => view.addMarker(G.sim.pieceById(pieceId(c.object, c.chunk)), c.point, c.normal, c.type, c.inside));
   G.replay = { playing: false, t: 0 };
@@ -109,6 +111,7 @@ function openLevel(level) {
   return run(async () => {
     await build(scene, true);
     G.level = level;
+    ui.level.value = level.id;
     ui.yield.max = level.max_yield;
     if (Number(ui.yield.value) > level.max_yield) ui.yield.value = level.max_yield;
     showYield();
@@ -197,19 +200,30 @@ async function refreshAssets() {
 // ---------------------------------------------------------------- results
 const pct = (x) => `${Math.round(x * 100)}%`;
 
+/** Goals (levels.yaml). A goal with `object` looks at that object only; otherwise at the whole scene. */
 function evaluate(level, st) {
   return level.goals.map((g) => {
+    const s = g.object ? st.objects[g.object] : st, of = g.object ? ` of ${g.object}` : "";
+    if (!s) return { ok: false, text: `unknown object ${g.object}` };
     if (g.type === "mass_outside") {
-      const v = st.massOutside(g.radius_m);
-      return { ok: v >= g.fraction, text: `${pct(v)} of the mass beyond ${g.radius_m} m (need ${pct(g.fraction)})` };
+      const v = s.massOutside(g.radius_m);
+      return { ok: v >= g.fraction, text: `${pct(v)} of the mass${of} beyond ${g.radius_m} m (need ${pct(g.fraction)})` };
+    }
+    if (g.type === "mass_inside") {
+      const v = 1 - s.massOutside(g.radius_m);
+      return { ok: v >= g.fraction, text: `${pct(v)} of the mass${of} within ${g.radius_m} m (need ${pct(g.fraction)})` };
     }
     if (g.type === "part_pieces") {
-      const v = st.partPieces(g.kind);
-      return { ok: v >= g.n, text: `${v} ${g.kind} pieces (need ${g.n})` };
+      const v = st.partPieces(g.kind, g.object);
+      return { ok: v >= g.n, text: `${v} ${g.kind} pieces${of} (need ${g.n})` };
     }
     if (g.type === "body_distance") {
-      const v = st.bodyDistance(g.match);
-      return { ok: v >= g.distance_m, text: `${v.toFixed(2)} m for ${g.match} (need ${g.distance_m} m)` };
+      const v = st.bodyDistance(g.match, g.object);
+      return { ok: v >= g.distance_m, text: `${v.toFixed(2)} m for ${g.match}${of} (need ${g.distance_m} m)` };
+    }
+    if (g.type === "objects_cleared") {  // at least n objects each pushed `fraction` of their mass beyond radius_m
+      const hit = Object.values(st.objects).filter((o) => o.massOutside(g.radius_m) >= g.fraction).length;
+      return { ok: hit >= g.n, text: `${hit} objects with ${pct(g.fraction)} of their mass beyond ${g.radius_m} m (need ${g.n})` };
     }
     return { ok: false, text: `unknown goal type ${g.type}` };
   });
@@ -222,6 +236,10 @@ function onDone() {
     ["Spread (RMS)", `${st.spread_rms_m.toFixed(2)} m`], ["Farthest", `${st.max_distance_m.toFixed(2)} m`],
     ["Peak energy", `${(st.peak_kinetic_J / 1000).toFixed(2)} kJ`], ["Score", `${st.score}`],
   ];
+  const per = Object.entries(st.objects);
+  if (per.length > 1) {  // multi-object scene: pieces and spread of each object
+    for (const [id, o] of per) rows.push([id, `${o.bodies} pcs · ${o.spread_rms_m.toFixed(2)} m`]);
+  }
   ui.stats.innerHTML = rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join("");
   if (G.level) {
     const res = evaluate(G.level, st), win = res.every((r) => r.ok);
@@ -322,14 +340,14 @@ async function main() {
   ui.ctype.innerHTML = CHARGE_TYPES.map((t) => `<option>${t}</option>`).join("");
   showYield();
   bindUi();
-  for (const install of [installCharges, installMove, installLibrary]) install(ctx);
+  for (const install of [installCharges, installMove, installObjects, installLibrary]) install(ctx);
   requestAnimationFrame(loop);
   await openSandbox(ui.asset.value);
 }
 
 /** What the feature modules may use (game-plan.md section 12.2). */
 const ctx = {
-  G, view, ui, RAPIER, rules, message, setMode, run, build, reset, openSandbox, placeCharge, removeChargeAt, refreshAssets,
+  G, view, ui, RAPIER, rules, message, setMode, run, build, reset, openSandbox, openLevel, placeCharge, removeChargeAt, refreshAssets,
   on(event, fn) { listeners[event].push(fn); },
   /** fn(pointerEvent) -> true if it handled a left click on the canvas (then no charge is placed). */
   onCanvasClick(fn) { clickHandlers.push(fn); },
