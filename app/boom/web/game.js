@@ -60,12 +60,35 @@ function setMode(mode) {
 }
 
 // ---------------------------------------------------------------- scene lifecycle
+// Settled worlds by layout (objects + room), most recently used last. Settling takes 0.4-2 s and uses neither the seed
+// nor the charges, so New seed, Reset, Move / Add after an explosion, Reset pose and reopening a level restore a
+// snapshot of it instead (milliseconds; the restored world steps exactly like a freshly settled one).
+const SETTLED_MAX = 4;
+const settled = new Map();  // key -> {snap, data: asset name -> the asset data it was built from}
+const settleStats = { hits: 0, misses: 0 };
+
+function makeSim(scene) {
+  const key = JSON.stringify([scene.objects, roomOf(scene)]), hit = settled.get(key);
+  settled.delete(key);  // re-added below as the most recent entry (dropped if restoring it throws)
+  if (hit && scene.objects.every((o) => hit.data[o.asset] === G.data[o.asset])) {
+    const sim = new Sim(RAPIER, scene, G.data, hit.snap);
+    settled.set(key, hit);
+    settleStats.hits++;
+    return sim;
+  }
+  const sim = new Sim(RAPIER, scene, G.data);
+  settled.set(key, { snap: sim.snapshot(), data: Object.fromEntries(scene.objects.map((o) => [o.asset, G.data[o.asset]])) });
+  if (settled.size > SETTLED_MAX) settled.delete(settled.keys().next().value);
+  settleStats.misses++;
+  return sim;
+}
+
 /** Build a fresh simulation of `scene` (objects settle on the ground; existing charges are re-attached). */
 async function build(scene, refocus) {
   const errs = validateScene(scene, G.assets);
   if (errs.length) throw new Error(errs.join("\n"));
   for (const o of scene.objects) G.data[o.asset] = await loadAsset(o.asset);
-  const sim = new Sim(RAPIER, scene, G.data);  // may throw: the previous game stays intact until this succeeds
+  const sim = makeSim(scene);  // may throw: the previous game stays intact until this succeeds
   G.sim?.free();
   G.sim = sim;
   G.scene = scene;
@@ -123,6 +146,10 @@ function openLevel(level) {
 
 function reset() {
   G.scene.seed = Number(ui.seed.value) >>> 0;
+  if (G.mode === "aim" && G.sim?.phase === "aim") {  // nothing has moved since the build: only the seed changes
+    G.sim.reseed(G.scene.seed);
+    return Promise.resolve(true);
+  }
   return run(async () => { await build(G.scene, false); setMode("aim"); });
 }
 
@@ -130,21 +157,30 @@ function detonate() {
   if (G.mode !== "aim" || !G.scene.charges.length) return;
   const blasts = G.sim.detonate();
   view.sync(G.sim);
-  for (const b of blasts) view.flash(b.p);
+  view.flash(blasts.map((b) => b.p));
   G.acc = 0;
   G.frameCount = 0;
   setMode("live");
 }
 
-/** Same scene, same seed: rebuild and detonate again (the result is identical). */
-async function again() {
+/** Same scene, same seed: the result is identical, so a finished run is replayed from its recording (no physics);
+ *  during the explosion the scene is rebuilt and detonated again. */
+function again() {
+  if (G.mode !== "done" || G.sim?.phase !== "done") return rerun();
+  view.flash(G.sim.blasts.map((b) => b.p));
+  showFrame(0);
+  G.replay = { playing: true, t: 0 };
+  return Promise.resolve(true);
+}
+
+/** Rebuild the scene with its current seed and detonate it (simulated again). */
+async function rerun() {
   if (await run(async () => { await build(G.scene, false); setMode("aim"); })) detonate();
 }
 
 async function newSeed() {
   ui.seed.value = (Number(ui.seed.value) + 1) >>> 0;
-  G.scene.seed = Number(ui.seed.value);
-  await again();
+  if (await reset()) detonate();
 }
 
 function clearCharges() {
@@ -376,6 +412,10 @@ window.boom = {
   detonate,
   finish() { G.sim.finish(); onDone(); view.updateFromSim(); },
   again: async () => { await again(); },
+  /** Rebuild and simulate again (Again itself replays the recording): checks that the run is reproducible. */
+  rerun: async () => { await rerun(); },
+  settleCache: () => ({ size: settled.size, ...settleStats }),
+  clearSettleCache: () => settled.clear(),
   poses: () => G.sim.poses(),
   stats: () => { const s = G.sim.stats(); return { ...s, objects: undefined, massOutside: undefined, partPieces: undefined, bodyDistance: undefined }; },
   goals: () => (G.level ? evaluate(G.level, G.sim.stats()) : null),
@@ -389,4 +429,5 @@ window.boom = {
   minY: () => Math.min(...[...G.sim.bodies.values()].map((w) => w.rb.worldCom().y)),
   setSpeed: (s) => { G.speed = s; },
   _sim: () => G.sim,  // debugging only
+  _view: () => view,  // debugging only
 };

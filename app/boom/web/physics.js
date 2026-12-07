@@ -43,6 +43,7 @@ const arr = (v) => [v.x, v.y, v.z];
 const vec = (a) => ({ x: a[0], y: a[1], z: a[2] });
 const byKey = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const spinDamping = (radius) => (radius < 0.03 ? 1.0 : radius < 0.1 ? 0.3 : 0.05);
+const streams = (scene) => new Map(scene.objects.map((o) => [o.id, rngFor(scene.seed, o.id)]));  // per object
 
 /** Hamilton product a * b of quaternions given as {x, y, z, w} or [x, y, z, w]; returns {x, y, z, w}. */
 function quatMul(a, b) {
@@ -65,11 +66,14 @@ function toLocal(rb, p) {
 }
 
 export class Sim {
-  /** scene: see scene.js; assets: asset name -> data from assets.js. Builds the world and lets it settle. */
-  constructor(R, scene, assets) {
+  /** scene: see scene.js; assets: asset name -> data from assets.js. Builds the world and lets it settle; or, given
+   *  `settled` (snapshot() of a Sim of the same objects and room), restores that settled world instead. Settling uses
+   *  neither the seed nor the charges, and a restored world steps exactly like the original. */
+  constructor(R, scene, assets, settled = null) {
     this.R = R;
     this.scene = scene;
-    this.world = new R.World({ x: 0, y: -9.81, z: 0 });
+    this.world = settled ? R.World.restoreSnapshot(settled.world) : new R.World({ x: 0, y: -9.81, z: 0 });
+    if (!this.world) throw new Error("could not restore the settled world");
     this.world.timestep = DT;
     this.world.integrationParameters.numSolverIterations = SOLVER_ITERATIONS;
     this.steps = 0;
@@ -79,7 +83,7 @@ export class Sim {
     this.bodies = new Map();    // rigid-body handle -> {rb, objectId, path, pieces}
     this.joints = [];           // {joint, a, b, name}
     this.objects = new Map();   // object id -> {origin, asset}
-    this.rng = new Map(scene.objects.map((o) => [o.id, rngFor(scene.seed, o.id)]));
+    this.rng = streams(scene);
     this.phase = "settle";      // settle -> aim -> live -> done
     this.frames = [];           // after detonation: Float32Array per step, 7 floats (pos, quat) per body in `order`
     this.order = [];
@@ -91,12 +95,15 @@ export class Sim {
       filterIntersectionPair: () => true,
     };
     this.statics = new Set();   // collider handles of the floor, walls and ceiling: they always collide
-    this.buildRoom(roomOf(scene));
-    for (const o of scene.objects) this.addObject(o, assets[o.asset]);
+    if (settled) this.adopt(settled, assets);
+    else {
+      this.buildRoom(roomOf(scene));
+      for (const o of scene.objects) this.addObject(o, assets[o.asset]);
+    }
     this.order = [...this.bodies.values()];
     for (const w of this.order) w.radius = Math.max(...w.pieces.map((p) => p.m.radius));
     let still = 0;
-    while (this.steps < MAX_SETTLE_STEPS && still < QUIET_STEPS) {  // deterministic: same scene, same step count
+    while (!settled && this.steps < MAX_SETTLE_STEPS && still < QUIET_STEPS) {  // deterministic: same scene, same step count
       this.tick();
       still = this.record(false) < 1e-4 ? still + 1 : 0;
     }
@@ -104,6 +111,46 @@ export class Sim {
   }
 
   free() { this.events.free(); this.world.free(); }
+
+  /** Switch the scene to `seed` before detonation. Only detonate() draws random numbers, so this run then equals a
+   *  fresh build with that seed. */
+  reseed(seed) {
+    if (this.phase !== "aim") throw new Error(`cannot reseed in phase ${this.phase}`);
+    this.scene.seed = seed;
+    this.rng = streams(this.scene);
+  }
+
+  /** The settled world and the bookkeeping that goes with it (handles are kept by Rapier's snapshot). Only before
+   *  detonation; pass it to the constructor to skip building and settling the same objects again. */
+  snapshot() {
+    if (this.phase !== "aim") throw new Error(`cannot snapshot in phase ${this.phase}`);
+    const index = new Map(this.order.map((w, i) => [w, i]));
+    return {
+      world: this.world.takeSnapshot(), steps: this.steps, room: { ...this.room }, ground: this.ground.handle,
+      statics: [...this.statics], spawn: [...this.spawn], ignored: [...this.ignored],
+      bodies: this.order.map((w) => ({ handle: w.rb.handle, objectId: w.objectId, path: w.path, mass0: w.mass0,
+        pieces: w.pieces.map((p) => [p.collider.handle, p.chunk]) })),
+      joints: this.joints.map((j) => ({ handle: j.joint.handle, a: index.get(j.a), b: index.get(j.b), name: j.name })),
+    };
+  }
+
+  /** Rebuild the bookkeeping of snapshot `s` around the restored world (the counterpart of buildRoom + addObject). */
+  adopt(s, assets) {
+    const W = this.world;
+    Object.assign(this, { steps: s.steps, room: { ...s.room }, ground: W.getCollider(s.ground) });
+    this.statics = new Set(s.statics);
+    this.spawn = new Map(s.spawn);
+    this.ignored = new Set(s.ignored);
+    for (const o of this.scene.objects) this.objects.set(o.id, { origin: o.pose.pos, asset: assets[o.asset] });
+    const wraps = s.bodies.map((b) => {
+      const w = { rb: W.getRigidBody(b.handle), objectId: b.objectId, path: b.path, pieces: [], mass0: b.mass0 };
+      this.bodies.set(b.handle, w);
+      const A = this.objects.get(b.objectId).asset;
+      for (const [handle, node] of b.pieces) this.bind(this.chunkPiece(b.objectId, A, node), W.getCollider(handle), w);
+      return w;
+    });
+    this.joints = s.joints.map((j) => ({ joint: W.getImpulseJoint(j.handle), a: wraps[j.a], b: wraps[j.b], name: j.name }));
+  }
 
   /** Floor, four walls and a ceiling: a closed box that keeps every piece in the room. */
   buildRoom(room) {
@@ -189,10 +236,14 @@ export class Sim {
     desc.setMass(Math.max(piece.mass, MIN_MASS)).setFriction(part.friction).setRestitution(part.restitution)
       .setActiveHooks(R.ActiveHooks.FILTER_CONTACT_PAIRS);
     const col = this.world.createCollider(desc, w.rb);
+    this.bind(piece, col, w);
+    this.spawn.set(col.handle, this.steps);
+  }
+
+  bind(piece, col, w) {
     piece.collider = col;
     piece.body = w;
     w.pieces.push(piece);
-    this.spawn.set(col.handle, this.steps);
     this.pieceOf.set(col.handle, piece);
   }
 
