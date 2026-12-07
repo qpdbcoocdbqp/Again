@@ -105,9 +105,9 @@ def check_multi_explosion(page):
     first = page.evaluate("boom.poses()")
     stats = page.inner_text("#stats")
     assert all(k in stats for k in ("tv", "pole", "tv2")), stats  # one line per object
-    page.evaluate("boom.again().then(() => boom.finish())")
-    assert page.evaluate("boom.poses()") == first, "Again differs in a multi-object scene"
-    print(f"  three objects, two charges: {len(first)} bodies, Again identical")
+    page.evaluate("boom.rerun().then(() => boom.finish())")
+    assert page.evaluate("boom.poses()") == first, "a rerun differs in a multi-object scene"
+    print(f"  three objects, two charges: {len(first)} bodies, rerun identical")
 
 
 def check_levels(page):

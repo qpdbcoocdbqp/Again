@@ -43,14 +43,44 @@ def run_checks(page):
     assert page.evaluate("boom.minY()") > -0.1
     assert page.evaluate("boom.mode") == "done"
 
-    # 3. Again: same seed -> identical final poses; another seed -> a different result
+    # 3. Again replays the recording without simulating again
     first = page.evaluate("boom.poses()")
-    page.evaluate("boom.again().then(() => boom.finish())")
-    assert page.evaluate("boom.poses()") == first, "Again did not reproduce the run"
+    assert page.evaluate("""() => { const s = boom._sim(); boom.again();
+      return boom._sim() === s && boom.mode === 'done' && document.getElementById('timeline').value === '0'; }"""), "Again rebuilt"
+    page.wait_for_function("(t => t.value === t.max)(document.getElementById('timeline'))", timeout=30000)
+    assert page.evaluate("boom.poses()") == first
+
+    # a rebuild reproduces the run exactly, both from the cached settled world and from a fresh settle
+    cache = page.evaluate("boom.settleCache()")
+    t = time.time()
+    page.evaluate("boom.rerun()")
+    print(f"  rebuild from the settled snapshot: {(time.time() - t) * 1000:.0f} ms")
+    page.evaluate("boom.finish()")
+    assert page.evaluate("boom.settleCache().hits") == cache["hits"] + 1
+    assert page.evaluate("boom.poses()") == first, "the rebuild from the settled snapshot differs"
+    page.evaluate("boom.clearSettleCache(); boom.rerun().then(() => boom.finish())")
+    assert page.evaluate("boom.settleCache().misses") == cache["misses"] + 1
+    assert page.evaluate("boom.poses()") == first, "the fresh rebuild differs"
+
+    # another seed while aiming only reseeds the settled world; the run equals a fresh build with that seed
+    page.evaluate("document.getElementById('reset').click()")
+    page.wait_for_function("boom.mode === 'aim'")
+    assert page.evaluate("""() => { const s = boom._sim(), el = document.getElementById('seed');
+      el.value = 7; el.onchange(); return boom._sim() === s && boom.scene.seed === 7; }"""), "a seed change rebuilt the scene"
+    page.evaluate("boom.detonate(); boom.finish()")
+    seven = page.evaluate("boom.poses()")
+    assert seven != first
+    page.evaluate("() => { const s = structuredClone(boom.scene); boom.clearSettleCache(); return boom.openScene(s); }")
+    page.evaluate("boom.detonate(); boom.finish()")
+    assert page.evaluate("boom.poses()") == seven, "reseeding differs from a fresh build with that seed"
+
+    # New seed: the next seed, a different result
+    t = time.time()
     page.evaluate("document.getElementById('newseed').click()")
     page.wait_for_function("boom.mode === 'live' || boom.mode === 'done'")
+    print(f"  New seed until the blast: {(time.time() - t) * 1000:.0f} ms")
     page.evaluate("boom.finish()")
-    assert page.evaluate("boom.poses()") != first
+    assert page.evaluate("boom.scene.seed") == 8 and page.evaluate("boom.poses()") != seven
 
     # 4. multi-object scene: ids are prefixed, and how tv2 breaks does not depend on tv1 being there
     far = {"pos": [4, 0, 0], "yaw": 30}
@@ -98,7 +128,23 @@ def run_checks(page):
     page.wait_for_timeout(1500)
     assert len(failures) == 1 and "missing_asset" in page.inner_text("#msg"), failures
 
-    # 8. invalid scenes are refused with a message
+    # 8. blasts compile no shaders, whatever the number of charges (the flash light is always in the scene)
+    frames = "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+    programs = "boom._view().renderer.info.programs.map(p => p.cacheKey)"  # removed markers may release one
+    page.evaluate("s => boom.openScene(s)", tv_scene([{"id": "tv1", "asset": "TV_a01", "pose": {"pos": [0, 0, 0], "yaw": 0}}]))
+    for chunks in (["c0"], ["c0", "c5", "c10"]):
+        for c in chunks:
+            page.evaluate(CHARGE, ["tv1", c, "blast", 0.5])
+        page.evaluate(frames)  # the markers are drawn
+        before = page.evaluate(programs)
+        page.evaluate(f"boom.detonate(); {frames}")
+        new = set(page.evaluate(programs)) - set(before)
+        assert not new, f"a blast with {len(chunks)} charges compiled {len(new)} shader programs"
+        page.evaluate("boom.finish(); document.getElementById('clear').click()")
+        page.wait_for_function("boom.mode === 'aim' && !boom.scene.charges.length")
+    print(f"  blasts with 1 and 3 charges compiled no shaders ({len(before)} programs)")
+
+    # 9. invalid scenes are refused with a message
     assert page.evaluate("s => boom.openScene(s)", {"seed": -1, "objects": [], "charges": []}) is False
     assert "seed" in page.inner_text("#msg")
 

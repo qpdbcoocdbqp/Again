@@ -132,15 +132,15 @@ def run_checks(page, url):
     shot(page, "aim-surface-and-inside")
     page.evaluate("boom.undo(); boom.undo()")
 
-    # inside charge: detonate, bodies break, nothing falls through; Again reproduces the same poses
+    # inside charge: detonate, bodies break, nothing falls through; a rerun reproduces the same poses
     page.evaluate("([x, y]) => boom.placeAt(x, y, {inside: true})", [x, y])
     page.evaluate("boom.detonate(); boom.finish()")
     st = page.evaluate("boom.stats()")
     assert st["bodies"] > 1 and page.evaluate("boom.minY()") > -0.1, st
     first = page.evaluate("boom.poses()")
-    page.evaluate("boom.again().then(() => boom.finish())")
-    assert page.evaluate("boom.poses()") == first, "Again with an inside charge differs"
-    print(f"  inside charge: {st['bodies']} bodies, Again reproduces the poses")
+    page.evaluate("boom.rerun().then(() => boom.finish())")
+    assert page.evaluate("boom.poses()") == first, "a rerun with an inside charge differs"
+    print(f"  inside charge: {st['bodies']} bodies, a rerun reproduces the poses")
 
     # regression: debris must not sink through the floor. Inside charges at fixed chunk-local points of the flat TV's glass
     # (c0: thickness along local x, 0..0.1 m): both faces, near the lower edge and the side, one that once dropped a plate

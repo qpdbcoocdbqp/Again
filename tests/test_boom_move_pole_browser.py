@@ -177,14 +177,14 @@ def checks(page, url):
     assert abs(abs(dyaw) - 51.6) < 5 and xz_dist(b1, b2) < 0.15, (dyaw, b1, b2)
     print(f"  shift-drag: base turned {dyaw:.1f} deg (drag 90 px = 51.6 deg expected), centre moved {xz_dist(b1, b2) * 1000:.0f} mm")
 
-    # detonation after a move, and Again reproduces it exactly
+    # detonation after a move, and a rerun reproduces it exactly
     page.evaluate("boom.detonate(); boom.finish()")
     st = page.evaluate("boom.stats()")
     assert st["bodies"] > 22 and page.evaluate("boom.minY()") > -0.05, st
     poses = page.evaluate("boom.poses()")
-    page.evaluate("boom.again().then(() => boom.finish())")
-    assert page.evaluate("boom.poses()") == poses, "Again after a move differs"
-    print(f"  detonation after the moves: {st['bodies']} bodies; Again identical")
+    page.evaluate("boom.rerun().then(() => boom.finish())")
+    assert page.evaluate("boom.poses()") == poses, "a rerun after a move differs"
+    print(f"  detonation after the moves: {st['bodies']} bodies; rerun identical")
 
     # Turn: about 90 degrees, in place
     page.click("#reset")
@@ -239,9 +239,12 @@ def checks(page, url):
     page.evaluate("boom.turn('pole')")
     settled(page, True)
     moved = page.evaluate("structuredClone(boom.scene)")
-    page.evaluate("s => boom.openScene(s)", moved)
+    fresh = "s => { boom.clearSettleCache(); return boom.openScene(s); }"  # settle for real, not from the cache
+    misses = page.evaluate("boom.settleCache().misses")
+    page.evaluate(fresh, moved)
     first = page.evaluate("boom.poses()")
-    page.evaluate("s => boom.openScene(s)", moved)
+    page.evaluate(fresh, moved)
+    assert page.evaluate("boom.settleCache().misses") == misses + 2
     assert page.evaluate("boom.poses()") == first, "the same moved scene settled differently"
     print("  the same moved scene opened twice settles to identical poses")
 

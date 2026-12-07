@@ -102,7 +102,13 @@ export class View {
     s.add(this.root);
     this.groups = new Map();   // body wrapper -> Group
     this.meshes = new Map();   // piece -> Mesh
-    this.flashes = [];
+    // One flash light, always in the scene (dark between blasts, never hidden: an invisible light is left out). The
+    // number of lights is compiled into every shader, so adding a light per blast made three.js recompile all
+    // materials on the first blast with each charge count (~0.3 s freeze).
+    this.flashLight = new THREE.PointLight(0xffc27a, 0, 30, 2);
+    s.add(this.flashLight);
+    this.flashT = Infinity;
+    this.flashPower = 0;
     new ResizeObserver(() => this.resize(container)).observe(container);
     this.resize(container);
   }
@@ -186,8 +192,8 @@ export class View {
       for (const m of [...mesh.children]) if (m.userData.marker) this.removeMarker(m);
       if (!piece.geometry) mesh.geometry.dispose();
     }
-    for (const f of this.flashes) this.scene.remove(f.light);
-    this.flashes = [];
+    this.flashT = Infinity;
+    this.flashLight.intensity = 0;
     this.root.clear();
     this.groups.clear();
     this.meshes.clear();
@@ -342,20 +348,20 @@ export class View {
     m.material.dispose();
   }
 
-  /** Short bright flash at world point p. */
-  flash(p) {
-    const light = new THREE.PointLight(0xffc27a, 0, 30, 2);
-    light.position.set(...p);
-    this.scene.add(light);
-    this.flashes.push({ light, t: 0 });
+  /** Short bright flash for the blasts at world points `ps`: at their centre, as bright as one flash per blast. */
+  flash(ps) {
+    if (!ps.length) return;
+    const c = ps.reduce((a, p) => a.add(new THREE.Vector3(...p)), new THREE.Vector3()).divideScalar(ps.length);
+    this.flashLight.position.copy(c);
+    this.flashPower = 400 * ps.length;
+    this.flashT = 0;
   }
 
   render(dt) {
-    for (const f of this.flashes) {
-      f.t += dt;
-      f.light.intensity = 400 * Math.exp(-f.t / 0.06);
+    if (this.flashT < 0.5) {
+      this.flashT += dt;
+      this.flashLight.intensity = this.flashT < 0.5 ? this.flashPower * Math.exp(-this.flashT / 0.06) : 0;
     }
-    this.flashes = this.flashes.filter((f) => (f.t < 0.5 ? true : (this.scene.remove(f.light), false)));
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
   }

@@ -69,14 +69,14 @@ def checks(page, url):
     m1 = page.evaluate("boom.markerWorld()[0]")
     assert abs(m1[0] - m0[0]) + abs(m1[2] - m0[2]) > 0.2 and abs(m1[1] - m0[1]) < 0.1, (m0, m1)
 
-    # detonating after the move works; Again reproduces it exactly
+    # detonating after the move works; a rerun reproduces it exactly
     page.evaluate("boom.detonate(); boom.finish()")
     st = page.evaluate("boom.stats()")
     assert st["bodies"] > 10 and page.evaluate("boom.minY()") > -0.1, st
     poses = page.evaluate("boom.poses()")
-    page.evaluate("boom.again().then(() => boom.finish())")
-    assert page.evaluate("boom.poses()") == poses, "Again after a move differs"
-    print(f"  detonation after the move: {st['bodies']} bodies; Again identical")
+    page.evaluate("boom.rerun().then(() => boom.finish())")
+    assert page.evaluate("boom.poses()") == poses, "a rerun after a move differs"
+    print(f"  detonation after the move: {st['bodies']} bodies; rerun identical")
 
     # Flip (buttons act on the selected object): orientation changes, rests on the ground, charge stays attached
     page.click("#reset")
