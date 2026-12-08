@@ -7,6 +7,8 @@
 //   charges: [{object: "tv1", chunk: "c12", point: [x, y, z], normal: [x, y, z], type: "blast", yield: 1.0}]
 // }
 // Optional charge.inside: true = the point is inside the object (normal = reversed view ray).
+// Optional pose.mount: "ceiling" | "wall" = the object hangs there (rigid until a blast tears it off). pos[1] is always the
+// height of the object's lowest point (> 0 for stacked and hung objects).
 // Optional room: {size_m: [x, z], height_m} = floor area and height of the walled room centred on the origin that keeps
 // the debris in (default DEFAULT_ROOM). Every object's pose.pos must lie inside it.
 // Charge point and normal are in the asset's own frame (glTF Y-up, meters), on the chunk's surface.
@@ -51,6 +53,7 @@ export function validateScene(s, assets) {
     if (!assets.includes(o.asset)) errs.push(`object ${o.id}: unknown asset ${o.asset}; available: ${assets.join(", ")}`);
     if (!o.pose || !isVec3(o.pose.pos) || !Number.isFinite(o.pose.yaw ?? 0)) errs.push(`object ${o.id}: pose needs pos [x, y, z] and yaw`);
     else if (roomOk && (Math.abs(o.pose.pos[0]) >= room.size_m[0] / 2 || Math.abs(o.pose.pos[2]) >= room.size_m[1] / 2)) errs.push(`object ${o.id}: pose.pos must be inside the room`);
+    if (![undefined, "ceiling", "wall"].includes(o.pose?.mount)) errs.push(`object ${o.id}: pose.mount must be "ceiling" or "wall"`);
     const r = o.pose?.rot;  // optional tilt, a unit quaternion [x, y, z, w]; orientation = q_yaw(yaw) * rot
     if (r !== undefined && !(Array.isArray(r) && r.length === 4 && r.every(Number.isFinite) && Math.abs(Math.hypot(...r) - 1) < 1e-3))
       errs.push(`object ${o.id}: pose.rot must be a unit quaternion [x, y, z, w]`);

@@ -85,6 +85,7 @@ python -m tests.test_boom_banner_browser    # bottom control banner layout
 python -m tests.test_boom_charges_browser   # undo / remove / inside charges
 python -m tests.test_boom_move_browser      # Move tool: drag, rotate, flip
 python -m tests.test_boom_move_pole_browser # Move tool on the jointed IV pole
+python -m tests.test_boom_mount_browser     # stacking, hanging from the ceiling / on a wall
 python -m tests.test_boom_library_sync_browser  # Library when the catalog is not synced (temp DB, fake sync)
 python -m tests.test_boom_room_browser      # walls / ceiling keep debris in; multi-object scenes and levels
 python -m tests.test_boom_perf_browser      # frame rate on the real GPU(s), ~300 bodies (~4.5 min)
@@ -99,7 +100,9 @@ Controls live in a banner at the bottom of the screen. Charges: **Undo** (Ctrl+Z
 right/left click on a charge removes it; **Surface / Inside** (key I) places a charge on the surface or inside the
 object (midway between the surface you click and the next one behind it; inside charges show through the shell).
 **Move** tool (key M; C returns to charges): drag an object to slide it, Shift+drag to turn or tip it, **Flip** /
-**Turn** / **Reset pose**; on release the object settles again and its charges move with it.
+**Turn** / **Reset pose**; on release the object settles again and its charges move with it. Dropping an object onto
+another one stacks it. The **Floor / Ceiling / Wall** menu hangs the selected object; a hung object holds still until a
+blast on it is strong enough to tear it off.
 
 Everything happens in a closed room (default 12 × 12 m, 4 m high; a scene or level may set its own `room`): the floor,
 four walls and the ceiling are colliders, so debris bounces off them and stays inside. The walls are drawn from the
