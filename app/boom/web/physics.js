@@ -22,6 +22,7 @@ const MIN_MASS = 0.02;                  // kg: lighter pieces are simulated this
 const SOLVER_ITERATIONS = 8;
 const MAX_SPIN = 40;                    // rad/s                   // linear damping of flying debris
 const V_DETACH = 1.5;                   // m/s, a chunk this fast leaves its rigid body
+const V_UNMOUNT = 1.5;                  // m/s, a kick this strong tears a hung object off its wall / the ceiling
 const V_JOINT_BREAK = 3;                // m/s, relative speed at which a joint snaps
 const JOINT_KEEP_MASS = 0.9;            // a joint also fails when either body keeps less than this share of its mass
 const FLOOR_SINK = 0.05;                // m: a body whose lowest point is deeper under the floor than this is lifted out
@@ -128,7 +129,7 @@ export class Sim {
     return {
       world: this.world.takeSnapshot(), steps: this.steps, room: { ...this.room }, ground: this.ground.handle,
       statics: [...this.statics], spawn: [...this.spawn], ignored: [...this.ignored],
-      bodies: this.order.map((w) => ({ handle: w.rb.handle, objectId: w.objectId, path: w.path, mass0: w.mass0,
+      bodies: this.order.map((w) => ({ handle: w.rb.handle, objectId: w.objectId, path: w.path, mass0: w.mass0, mounted: w.mounted,
         pieces: w.pieces.map((p) => [p.collider.handle, p.chunk]) })),
       joints: this.joints.map((j) => ({ handle: j.joint.handle, a: index.get(j.a), b: index.get(j.b), name: j.name })),
     };
@@ -143,7 +144,7 @@ export class Sim {
     this.ignored = new Set(s.ignored);
     for (const o of this.scene.objects) this.objects.set(o.id, { origin: o.pose.pos, asset: assets[o.asset] });
     const wraps = s.bodies.map((b) => {
-      const w = { rb: W.getRigidBody(b.handle), objectId: b.objectId, path: b.path, pieces: [], mass0: b.mass0 };
+      const w = { rb: W.getRigidBody(b.handle), objectId: b.objectId, path: b.path, pieces: [], mass0: b.mass0, mounted: b.mounted };
       this.bodies.set(b.handle, w);
       const A = this.objects.get(b.objectId).asset;
       for (const [handle, node] of b.pieces) this.bind(this.chunkPiece(b.objectId, A, node), W.getCollider(handle), w);
@@ -175,6 +176,7 @@ export class Sim {
   filterPair(c1, c2) {
     const ok = this.R.SolverFlags.COMPUTE_IMPULSE;
     if (this.statics.has(c1) || this.statics.has(c2)) return ok;
+    if (this.pieceOf.get(c1)?.objectId !== this.pieceOf.get(c2)?.objectId) return ok;  // stacked objects touch
     const key = c1 < c2 ? `${c1}:${c2}` : `${c2}:${c1}`;
     if (this.ignored.has(key)) return null;
     const born = Math.max(this.spawn.get(c1) ?? -10, this.spawn.get(c2) ?? -10);
@@ -203,6 +205,11 @@ export class Sim {
       w.mass0 = w.pieces.reduce((s, p) => s + p.mass, 0);
       return w;
     });
+    if (o.pose.mount) {  // hung on a wall / the ceiling: its heaviest body is held rigidly until a blast tears it off
+      const w = wraps.reduce((a, b) => (b.mass0 > a.mass0 ? b : a));
+      w.mounted = true;
+      w.rb.setBodyType(R.RigidBodyType.Fixed, true);
+    }
     for (const j of A.physics.joints) {
       if (j.body0 < 0 || j.body1 < 0) continue;  // joints to the world do not occur in the assets used so far
       const a = vec(j.anchor);
@@ -433,15 +440,19 @@ export class Sim {
     }
 
     // 3. pieces that stay push their body; joints snap when the two sides get very different kicks
-    const kick = new Map();
-    for (const it of info) {
-      if (it.detach || !it.pc.body || it.dv === 0) continue;
-      it.pc.body.rb.applyImpulseAtPoint(vec(it.J), vec(it.C), true);
-      kick.set(it.pc.body, add(kick.get(it.pc.body) || [0, 0, 0], it.J));
-    }
+    const kick = new Map(), stay = info.filter((it) => !it.detach && it.pc.body && it.dv !== 0);
+    for (const it of stay) kick.set(it.pc.body, add(kick.get(it.pc.body) || [0, 0, 0], it.J));
     const massOf = (w) => w.pieces.reduce((s, p) => s + p.mass, 0);
     const dvOf = (w) => scale(kick.get(w) || [0, 0, 0], 1 / Math.max(massOf(w), 1e-6));
     const intact = (w) => massOf(w) >= JOINT_KEEP_MASS * w.mass0;  // its mount was not blown off
+    for (const w of this.bodies.values()) {  // hung bodies: torn off by a strong kick or when their mount is blown off
+      if (!w.mounted || !w.pieces.length) continue;
+      if (intact(w) && len(dvOf(w)) <= V_UNMOUNT) { kick.delete(w); continue; }  // holds: it does not move
+      w.mounted = false;
+      w.rb.setBodyType(R.RigidBodyType.Dynamic, true);
+      w.rb.recomputeMassPropertiesFromColliders();  // else the impulse below acts on the fixed body's infinite mass
+    }
+    for (const it of stay) it.pc.body.rb.applyImpulseAtPoint(vec(it.J), vec(it.C), true);
     this.joints = this.joints.filter((jw) => {
       if (!jw.a.pieces.length || !jw.b.pieces.length) return false;  // removed with its body below
       if (intact(jw.a) && intact(jw.b) && len(sub(dvOf(jw.a), dvOf(jw.b))) <= V_JOINT_BREAK) return true;
