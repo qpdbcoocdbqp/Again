@@ -77,9 +77,14 @@ def run_checks(page, url):
     page.mouse.click(x, y)  # left click on a marker still removes it
     assert_sync(page, 0)
 
-    # Inside placement along a real click ray
-    x, y = spots[1]
-    r = page.evaluate("([x, y]) => ({hits: boom.rayHits(x, y), ray: boom.ray(x, y), ok: boom.placeAt(x, y, {inside: true})})", [x, y])
+    # Inside placement along a real click ray. The right drag above panned the camera, which is still gliding: the
+    # point is sampled again in the same task as the click, so the camera cannot move in between.
+    r = page.evaluate("""() => { const pts = [], c = document.querySelector('#stage canvas').getBoundingClientRect();
+      for (let y = Math.ceil(c.top + 20); y < c.bottom - 20; y += 10) for (let x = Math.ceil(c.left + 20); x < c.right - 20; x += 10) {
+        if (boom.rayHits(x, y).length >= 2) pts.push([x, y]); }
+      const [x, y] = pts[pts.length >> 1];
+      return {x, y, hits: boom.rayHits(x, y), ray: boom.ray(x, y), ok: boom.placeAt(x, y, {inside: true})}; }""")
+    x, y = r["x"], r["y"]
     hits, ray = r["hits"], r["ray"]  # sampled in the same task as the click: the camera cannot move in between
     assert r["ok"]
     assert_sync(page, 1)

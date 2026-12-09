@@ -100,8 +100,9 @@ def run_checks(page):
     # 5. IV pole: 22 jointed bodies stand up; a blast at a wheel sends pieces flying
     page.evaluate("s => boom.openScene(s)", tv_scene([{"id": "pole", "asset": "IV_pole_b01", "pose": {"pos": [0, 0, 0], "yaw": 0}}]))
     assert page.evaluate("boom.bodies()") == 22
-    height = page.evaluate("Math.max(...boom.poses().map(p => p[2]))")
-    assert height > 0.3, f"the pole fell or collapsed (highest body origin {height:.2f} m)"
+    # centres of mass: a body's origin is the asset's, so it only rises when a part turns about a high joint
+    height = page.evaluate("boom.maxY()")
+    assert height > 0.8, f"the pole fell or collapsed (highest centre of mass {height:.2f} m)"
     page.evaluate(CHARGE, ["pole", "c0", "shaped", 1.0])
     page.evaluate("boom.detonate(); boom.finish()")
     st = page.evaluate("boom.stats()")

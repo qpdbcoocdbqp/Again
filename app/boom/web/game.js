@@ -338,15 +338,21 @@ function bindUi() {
 }
 
 // ---------------------------------------------------------------- main loop
+const STEP_BUDGET_MS = 12;  // physics time per frame while the explosion plays (one step always runs)
 let last = performance.now();
 function loop(now) {
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
   if (G.mode === "live") {
     G.acc += dt * G.speed;
+    // Catch up with real time, but within a time budget: a heavy moment (a pile of stacked objects breaking up) then
+    // plays in slow motion instead of freezing the page for up to 12 steps a frame. Results do not depend on it.
+    const t0 = performance.now();
     let n = 0;
-    while (G.acc >= DT && n < 12 && G.sim.phase === "live") { G.sim.tick(); G.acc -= DT; n++; }
-    if (n === 12) G.acc = 0;  // the machine cannot keep up: slow down rather than spiral
+    while (G.acc >= DT && n < 12 && G.sim.phase === "live" && (n === 0 || performance.now() - t0 < STEP_BUDGET_MS)) {
+      G.sim.tick(); G.acc -= DT; n++;
+    }
+    if (G.acc >= DT) G.acc = 0;  // the machine cannot keep up: slow down rather than spiral
     view.updateFromSim();
     if (++G.frameCount % 20 === 0) {  // keep the debris inside the shadow map
       const [lo, hi] = view.bounds();
@@ -427,6 +433,7 @@ window.boom = {
     return { key: w.key, pieces: w.pieces.length, mass: w.rb.mass(), y: w.rb.worldCom().y, v: Math.hypot(v.x, v.y, v.z), w: Math.hypot(a.x, a.y, a.z) };
   }),
   minY: () => Math.min(...[...G.sim.bodies.values()].map((w) => w.rb.worldCom().y)),
+  maxY: () => Math.max(...[...G.sim.bodies.values()].map((w) => w.rb.worldCom().y)),  // highest centre of mass
   setSpeed: (s) => { G.speed = s; },
   _sim: () => G.sim,  // debugging only
   _view: () => view,  // debugging only

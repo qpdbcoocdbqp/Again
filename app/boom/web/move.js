@@ -287,7 +287,7 @@ export function install(ctx) {
       const b = new THREE.Box3(new THREE.Vector3(c.x - hx, c.y - hy, c.z - hz), new THREE.Vector3(c.x + hx, c.y + hy, c.z + hz));
       return b.max.y > H || still.some((s) => overlaps(b, s) && b.min.y < s.max.y - 0.01 && s.min.y < b.max.y - 0.01);
     });
-    // REGRESSION
+    if (hits) for (const r of riders) out.delete(r);
     return out;
   }
 

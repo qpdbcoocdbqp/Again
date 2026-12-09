@@ -31,7 +31,7 @@ STATE_JS = """() => {
   const bt = base.rb.translation();
   return { n: bodies.length, joints: sim.joints.length, gap, slide, root: root.path, base: [bt.x, bt.y, bt.z], baseQ: q4(base.rb.rotation()),
            rootQ: q4(root.rb.rotation()), baseUp: rot(q4(base.rb.rotation()), [0, 1, 0]),
-           maxOrigin: Math.max(...boom.poses().map((p) => p[2])), minY: boom.minY(), geoMinY };
+           maxCom: boom.maxY(), minY: boom.minY(), geoMinY };
 }"""
 
 
@@ -113,7 +113,7 @@ def intact(page, label, lying=False):
 
 
 def standing(st, b):
-    assert st["baseUp"][1] > 0.99 and b["max"][1] - b["min"][1] > 1.6 and st["maxOrigin"] > 0.3, (st, b)
+    assert st["baseUp"][1] > 0.99 and b["max"][1] - b["min"][1] > 1.6 and st["maxCom"] > 0.8, (st, b)
 
 
 def lying(st, b):
@@ -223,7 +223,8 @@ def checks(page, url):
     base_jump = angle_between(s5["baseQ"], s6["baseQ"])
     print(f"  lying pole drag: base orientation changed by {base_jump:.1f} deg, twist of the middle pole before/after {twist(s5):.0f}/{twist(s6):.0f} deg, "
           f"joint gap {s6['gap'] * 1000:.1f} mm")
-    assert base_jump < 45, base_jump  # was 121 deg with the swivelling middle pole as the frame; the rest is the lying base settling again
+    # 60: the lying base re-settles chaotically (32-51 deg seen as collider hulls changed); the bug this guards gave 121
+    assert base_jump < 60, base_jump  # was 121 deg with the swivelling middle pole as the frame; the rest is the lying base settling again
     page.evaluate("boom.turn('pole')")
     s7, b7 = intact(page, "lying turn", True), box(page)
     lying(s7, b7)
