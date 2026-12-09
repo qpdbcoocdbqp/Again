@@ -1,7 +1,7 @@
 // Asset data from the server: physics.json + pieces.glb (one node per chunk), loaded once per asset.
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { MIN_COLLIDER_THICKNESS, hullPoints, measure } from "./fracture.js";
+import { MIN_COLLIDER_THICKNESS, coveredHulls, flatNormal, hullPoints, measure, simplifyHull } from "./fracture.js";
 
 const cache = new Map();
 
@@ -11,7 +11,7 @@ async function fetchOk(url) {
   return r;
 }
 
-/** {name, physics, chunks: Map node -> chunk, hull(node), materials[part index]} */
+/** {name, physics, chunks: Map node -> chunk, points(node), hull(node), covered(node), materials[part index]} */
 export function loadAsset(name) {
   if (!cache.has(name)) cache.set(name, load(name).catch((e) => { cache.delete(name); throw e; }));
   return cache.get(name);
@@ -37,18 +37,33 @@ async function load(name) {
       bodyPath: physics.bodies[rec.body].path,
     });
   }
-  const hulls = new Map();
-  return {
+  // computed on first use and shared by every instance of the asset
+  const points = new Map(), colliders = new Map(), covered = new Map();
+  const collider = (node) => {
+    if (!colliders.has(node)) colliders.set(node, simplifyHull(A.points(node), chunks.get(node).m.radius, flatNormal(chunks.get(node).m)));
+    return colliders.get(node);
+  };
+  const A = {
     name, physics, chunks,
-    hull(node) {  // collider points, computed on first use and shared by every instance of the asset
-      if (!hulls.has(node)) {
+    points(node) {  // the chunk's hull points (see hullPoints)
+      if (!points.has(node)) {
         const c = chunks.get(node);
-        hulls.set(node, hullPoints(c.geom, c.m, Math.max(c.part.shell_m, MIN_COLLIDER_THICKNESS)));
+        points.set(node, hullPoints(c.geom, c.m, Math.max(c.part.shell_m, MIN_COLLIDER_THICKNESS)));
       }
-      return hulls.get(node);
+      return points.get(node);
+    },
+    collider,  // the simplified hull (see simplifyHull)
+    hull: (node) => collider(node).points,  // its vertices: the collider's points
+    covered(node) {  // collider inside the other colliders of its body (see coveredHulls)
+      if (!covered.has(node)) {
+        const nodes = physics.bodies[chunks.get(node).rec.body].chunks, flags = coveredHulls(nodes.map(collider));
+        nodes.forEach((n, i) => covered.set(n, flags[i]));
+      }
+      return covered.get(node);
     },
     materials,
   };
+  return A;
 }
 
 /** Realistic look from the guessed PBR values (the asset's textures are not downloaded). */

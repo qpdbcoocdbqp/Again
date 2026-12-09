@@ -3,12 +3,25 @@
 // Bodies start in the asset's own frame (glTF Y-up) placed at the object's pose, so a piece's geometry, collider and
 // mesh all share one local frame: the rigid body's. Everything is deterministic for a given scene (seed + charges):
 // fixed time step, seeded randomness per object, sorted iteration, and Rapier's deterministic build.
-import { MIN_COLLIDER_THICKNESS, fracture, hullPoints } from "./fracture.js";
+import { MIN_COLLIDER_THICKNESS, coveredHulls, flatNormal, fracture, hullPoints, simplifyHull } from "./fracture.js";
 import { rngFor } from "./rng.js";
 import { pieceId, roomOf } from "./scene.js";
 
 export const DT = 1 / 120;              // s, fixed step
 export const MAX_SETTLE_STEPS = 600;    // before the player aims, objects settle on the ground (at most 5 s)
+// Settling only (the explosion runs with the normal settings). A resting pile converges with extra internal PGS
+// iterations; free joints (a pendulum-like knob swings for ever) get damped; and a group of touching objects whose
+// bodies all stay this slow for REST_STEPS is put to sleep as a whole, so a body rocking on a curved edge by a few mm/s
+// does not keep the scene settling until MAX_SETTLE_STEPS. Never part of a group: a jointed object put half asleep
+// comes apart, and a sleeping TV under an awake one kept the impulses of their contact as a stale velocity, which then
+// dragged the TV on top along like a conveyor belt (a stack of four never came to rest).
+const SETTLE_PGS_ITERATIONS = 4;
+// Stiffer contacts while settling (Rapier's default is 30 Hz): objects placed slightly into each other (the UI stacks
+// TVs a few mm too close) are pushed apart before they start rocking, and a tall stack sags less. Only a setter exists,
+// so the default is restored by value.
+const SETTLE_CONTACT_HZ = 60, CONTACT_HZ = 30;
+const SETTLE_JOINT_DAMPING = 3;
+const REST_SPEED = 0.05, REST_SPIN = 0.5, REST_STEPS = 30;  // m/s, rad/s, steps
 export const MAX_BODIES = 300;          // debris budget for the whole scene
 export const MAX_LIVE_STEPS = 12 * 120; // the explosion is over after 12 s even if something still moves
 const QUIET_ENERGY = 1e-3;              // the explosion is over when the kinetic energy (linear + spin) of all bodies
@@ -45,6 +58,14 @@ const vec = (a) => ({ x: a[0], y: a[1], z: a[2] });
 const byKey = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const spinDamping = (radius) => (radius < 0.03 ? 1.0 : radius < 0.1 ? 0.3 : 0.05);
 const streams = (scene) => new Map(scene.objects.map((o) => [o.id, rngFor(scene.seed, o.id)]));  // per object
+
+const NO_CONTACTS = 0, ALL_CONTACTS = 0xffffffff;  // collision groups (memberships << 16 | filter)
+/** Collider points of fragment `f` ({geom, m}) of a chunk of part `part`: {points (see hullPoints), hull (vertices of
+ *  the simplified hull)}. */
+function fragmentHull(f, part) {
+  const points = hullPoints(f.geom, f.m, Math.max(part.shell_m, MIN_COLLIDER_THICKNESS));
+  return { points, hull: simplifyHull(points, f.m.radius, flatNormal(f.m)).points };
+}
 
 /** Hamilton product a * b of quaternions given as {x, y, z, w} or [x, y, z, w]; returns {x, y, z, w}. */
 function quatMul(a, b) {
@@ -103,12 +124,76 @@ export class Sim {
     }
     this.order = [...this.bodies.values()];
     for (const w of this.order) w.radius = Math.max(...w.pieces.map((p) => p.m.radius));
-    let still = 0;
-    while (!settled && this.steps < MAX_SETTLE_STEPS && still < QUIET_STEPS) {  // deterministic: same scene, same step count
-      this.tick();
-      still = this.record(false) < 1e-4 ? still + 1 : 0;
-    }
+    if (!settled) this.settle();
     this.phase = "aim";
+  }
+
+  /** Let the new objects come to rest. Deterministic: the same scene always takes the same steps. */
+  settle() {
+    const ip = this.world.integrationParameters, pgs = ip.numInternalPgsIterations;
+    ip.numInternalPgsIterations = SETTLE_PGS_ITERATIONS;
+    ip.contact_natural_frequency = SETTLE_CONTACT_HZ;
+    for (const j of this.joints) {
+      if (j.damping !== null && j.damping < SETTLE_JOINT_DAMPING) j.joint.configureMotorVelocity(0, SETTLE_JOINT_DAMPING);
+    }
+    const objects = new Map();  // object id -> its dynamic bodies (a hung object's mount is fixed)
+    for (const w of this.order) if (w.rb.isDynamic()) (objects.get(w.objectId) ?? objects.set(w.objectId, []).get(w.objectId)).push(w);
+    const still = new Map(), atRest = (w) => len(arr(w.rb.linvel())) < REST_SPEED && len(arr(w.rb.angvel())) < REST_SPIN;
+    let quiet = 0;
+    while (this.steps < MAX_SETTLE_STEPS && quiet < QUIET_STEPS) {
+      this.tick();
+      let moving = false, ready = false;
+      for (const [id, ws] of objects) {
+        if (ws.every((w) => w.rb.isSleeping())) { still.set(id, 0); continue; }  // woken later: counts again from 0
+        still.set(id, ws.every(atRest) ? (still.get(id) ?? 0) + 1 : 0);
+        if (still.get(id) < REST_STEPS) moving = true;
+        else ready = true;
+      }
+      if (ready) {  // the groups only when one may fall asleep (finding them costs about as much as a step)
+        for (const ids of this.touchingGroups(objects)) {
+          const ws = ids.flatMap((id) => objects.get(id));
+          const asleep = (id) => objects.get(id).every((w) => w.rb.isSleeping());  // a sleeping member counts as at rest
+          if (ids.every(asleep) || ids.some((id) => !asleep(id) && still.get(id) < REST_STEPS)) continue;
+          for (const w of ws) { w.rb.setLinvel(vec([0, 0, 0]), false); w.rb.setAngvel(vec([0, 0, 0]), false); w.rb.sleep(); }
+        }
+        moving ||= [...objects.values()].some((ws) => !ws.every((w) => w.rb.isSleeping()));
+      }
+      if (!moving) break;
+      quiet = this.record(false) < 1e-4 ? quiet + 1 : 0;
+    }
+    ip.numInternalPgsIterations = pgs;
+    ip.contact_natural_frequency = CONTACT_HZ;
+    for (const j of this.joints) {  // back to the asset's own drive; a joint without one gets a motor that cannot push
+      if (j.damping === null || j.damping >= SETTLE_JOINT_DAMPING) continue;
+      if (j.damping > 0) j.joint.configureMotorVelocity(0, j.damping);
+      else j.joint.setMotorMaxForce(0);
+    }
+  }
+
+  /** The objects (ids of `objects`: id -> dynamic bodies) in groups that touch each other, directly or through others
+   *  (contacts with points between their colliders; the room does not join them), in a fixed order. */
+  touchingGroups(objects) {
+    const ids = [...objects.keys()].sort(byKey), root = new Map(ids.map((id) => [id, id]));
+    const find = (id) => { while (root.get(id) !== id) id = root.get(id); return id; };
+    for (const id of ids) {
+      for (const w of objects.get(id)) {
+        for (const p of w.pieces) {
+          if (p.collider.collisionGroups() === NO_CONTACTS) continue;
+          this.world.contactPairsWith(p.collider, (o) => {
+            const other = this.pieceOf.get(o.handle)?.objectId;
+            if (other === undefined || other === id || !root.has(other) || find(id) === find(other)) return;
+            let touching = false;
+            this.world.contactPair(p.collider, o, (m) => { touching ||= m.numContacts() > 0; });
+            if (!touching) return;
+            const a = find(id), b = find(other);
+            if (a !== b) root.set(a < b ? b : a, a < b ? a : b);
+          });
+        }
+      }
+    }
+    const groups = new Map();
+    for (const id of ids) (groups.get(find(id)) ?? groups.set(find(id), []).get(find(id))).push(id);
+    return [...groups.values()];
   }
 
   free() { this.events.free(); this.world.free(); }
@@ -201,7 +286,11 @@ export class Sim {
         .setAngularDamping(0.05));
       const w = { rb, objectId: o.id, path: b.path, pieces: [] };
       this.bodies.set(rb.handle, w);
-      for (const node of b.chunks) this.attach(this.chunkPiece(o.id, A, node), w);
+      for (const node of b.chunks) {
+        const piece = this.chunkPiece(o.id, A, node);
+        this.attach(piece, w, A.physics.bodies.length > 1);
+        if (A.covered(node)) piece.collider.setCollisionGroups(NO_CONTACTS);  // inside the body: see coveredHulls
+      }
       w.mass0 = w.pieces.reduce((s, p) => s + p.mass, 0);
       return w;
     });
@@ -220,8 +309,9 @@ export class Sim {
       if (j.limits) { data.limitsEnabled = true; data.limits = j.limits; }
       const joint = this.world.createImpulseJoint(data, wraps[j.body0].rb, wraps[j.body1].rb, true);
       joint.setContactsEnabled(false);
-      if (j.drive && j.drive.damping > 0 && j.type !== "fixed") joint.configureMotorVelocity(0, j.drive.damping);
-      this.joints.push({ joint, a: wraps[j.body0], b: wraps[j.body1], name: `${o.id}/${j.name}` });
+      const damping = j.type === "fixed" ? null : Math.max(j.drive?.damping ?? 0, 0);  // null: no free axis to damp
+      if (damping > 0) joint.configureMotorVelocity(0, damping);
+      this.joints.push({ joint, a: wraps[j.body0], b: wraps[j.body1], name: `${o.id}/${j.name}`, damping });
     }
   }
 
@@ -229,19 +319,23 @@ export class Sim {
     const ch = A.chunks.get(node);
     return {
       id: pieceId(objectId, node), objectId, chunk: node, part: ch.part, geom: ch.geom, m: ch.m, mass: ch.rec.mass,
-      closed: ch.rec.closed, hull: A.hull(node), geometry: ch.geometry, material: ch.material, bodyPath: ch.bodyPath,
+      closed: ch.rec.closed, hull: A.hull(node), points: A.points(node), shape: A.collider(node),
+      geometry: ch.geometry, material: ch.material, bodyPath: ch.bodyPath,
     };
   }
 
-  attach(piece, w) {
+  /** filtered: run filterPair for this collider's contacts. Only needed where two bodies of one object can touch (an
+   *  object of several bodies, and fragments): Rapier calls the hook for a pair when either collider asks for it, from
+   *  WASM into JS on every step, which made two stacked TVs (~13 000 overlapping hull pairs) cost 9 ms a step. */
+  attach(piece, w, filtered = true) {
     const R = this.R, part = piece.part;
     let desc = R.ColliderDesc.convexHull(piece.hull);
     if (!desc) {  // degenerate point set (a line): use its bounding box, at least as thick as the shell
       const { lo, hi } = piece.m, h = (k) => Math.max((hi[k] - lo[k]) / 2, part.shell_m / 2);
       desc = R.ColliderDesc.cuboid(h(0), h(1), h(2)).setTranslation(...lo.map((v, k) => (v + hi[k]) / 2));
     }
-    desc.setMass(Math.max(piece.mass, MIN_MASS)).setFriction(part.friction).setRestitution(part.restitution)
-      .setActiveHooks(R.ActiveHooks.FILTER_CONTACT_PAIRS);
+    desc.setMass(Math.max(piece.mass, MIN_MASS)).setFriction(part.friction).setRestitution(part.restitution);
+    if (filtered) desc.setActiveHooks(R.ActiveHooks.FILTER_CONTACT_PAIRS);
     const col = this.world.createCollider(desc, w.rb);
     this.bind(piece, col, w);
     this.spawn.set(col.handle, this.steps);
@@ -361,7 +455,7 @@ export class Sim {
   /** Speed the blast gives the piece's surface closest to it: impulse per area / mass per area. Decides breaking:
    *  a corner charge shatters the glass around it even if the whole panel barely moves. */
   localKick(blasts, piece, rb) {
-    const h = piece.hull, areal = piece.mass / Math.max(piece.m.area, 1e-9);
+    const h = piece.points, areal = piece.mass / Math.max(piece.m.area, 1e-9);
     let dv = 0;
     for (const b of blasts) {
       const lb = toLocal(rb, b.p);
@@ -415,9 +509,11 @@ export class Sim {
     for (const it of strong) if (it.k < 2 && it.pc.body.pieces.length === 1) it.detach = false;
 
     // 2. detach and fracture
+    const damaged = new Set();
     for (const it of info) {
       if (!it.detach) continue;
       const { pc } = it, old = pc.body, st = before.get(old), rng = this.rng.get(pc.objectId);
+      damaged.add(old);
       const vAt = add(st.v, cross(st.av, sub(it.C, st.com)));  // velocity of the old body at the chunk
       const near = blasts.reduce((a, b) => (len(sub(b.p, it.C)) < len(sub(a.p, it.C)) ? b : a));
       const localBlast = toLocal(old.rb, near.p);
@@ -437,6 +533,17 @@ export class Sim {
         const spin = Math.min((0.5 * len(J)) / Math.max(np.mass, MIN_MASS) / Math.max(np.m.radius, 0.01), MAX_SPIN);
         rb.setAngvel(vec(add(st.av, [(rng() - 0.5) * spin, (rng() - 0.5) * spin, (rng() - 0.5) * spin])), true);
       }
+    }
+    // a body that lost chunks may have bared colliders that were inside it: they take part in contacts again, as if
+    // created now (so filterPair ignores the ones overlapping a fragment of the same object)
+    for (const w of damaged) {
+      const active = w.pieces.map((p) => p.collider.collisionGroups() !== NO_CONTACTS);
+      const covered = coveredHulls(w.pieces.map((p) => p.shape), active);
+      w.pieces.forEach((p, i) => {
+        if (covered[i] || active[i]) return;
+        p.collider.setCollisionGroups(ALL_CONTACTS);
+        this.spawn.set(p.collider.handle, this.steps);
+      });
     }
 
     // 3. pieces that stay push their body; joints snap when the two sides get very different kicks
@@ -481,7 +588,7 @@ export class Sim {
     return parts.map((f, i) => ({
       id: `${pc.id}.${i}`, objectId: pc.objectId, chunk: pc.chunk, part: pc.part, geom: f.geom, m: f.m,
       mass: (pc.mass * f.m.area) / pc.m.area, closed: false, bodyPath: pc.bodyPath, geometry: null, material: pc.material,
-      hull: hullPoints(f.geom, f.m, Math.max(pc.part.shell_m, MIN_COLLIDER_THICKNESS)),
+      ...fragmentHull(f, pc.part),
     }));
   }
 
