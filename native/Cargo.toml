@@ -1,0 +1,9 @@
+[workspace]
+resolver = "3"
+members = ["boom-core", "boom-app"]
+
+# Fast dependencies even in debug builds (Bevy and Rapier are slow unoptimised).
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3

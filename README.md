@@ -100,9 +100,12 @@ Controls live in a banner at the bottom of the screen. Charges: **Undo** (Ctrl+Z
 right/left click on a charge removes it; **Surface / Inside** (key I) places a charge on the surface or inside the
 object (midway between the surface you click and the next one behind it; inside charges show through the shell).
 **Move** tool (key M; C returns to charges): drag an object to slide it, Shift+drag to turn or tip it, **Flip** /
-**Turn** / **Reset pose**; on release the object settles again and its charges move with it. Dropping an object onto
-another one stacks it. The **Floor / Ceiling / Wall** menu hangs the selected object; a hung object holds still until a
-blast on it is strong enough to tear it off.
+**Turn** / **Reset pose**; on release the object settles again and its charges move with it. The preview while dragging
+is exactly what release builds. An object can be pushed right up to a wall; dropping it onto another one stacks it, and
+what lies on an object moves and turns with it (unless that would push it into something: then it stays and drops).
+The **Floor / Ceiling / Wall** menu hangs the selected object; a hung object holds still until a blast on it is strong
+enough to tear it off. A wall-hung object is dragged anywhere on the walls (up, down, sideways, round a corner onto the
+next wall, where it turns to face the room); **Turn** spins it in the wall's plane and **Flip** turns its back to the room.
 
 Everything happens in a closed room (default 12 × 12 m, 4 m high; a scene or level may set its own `room`): the floor,
 four walls and the ceiling are colliders, so debris bounces off them and stays inside. The walls are drawn from the
