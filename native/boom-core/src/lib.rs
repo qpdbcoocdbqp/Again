@@ -1,5 +1,6 @@
 //! Native port of the boom game's simulation core (app/boom/web: assets.js, fracture.js, physics.js).
 pub mod asset;
+pub mod cover;
 pub mod fracture;
 pub mod geom;
 pub mod library;
