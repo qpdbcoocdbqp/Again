@@ -141,6 +141,9 @@ pub struct Move {
     pub drops: bool,
 }
 
+/// A ray meeting a wall: distance along the ray, the wall, the point.
+type Hit = (f32, Wall, Vector);
+
 fn within(v: f32, m: f32) -> f32 {
     v.clamp(-m, m)
 }
@@ -385,7 +388,8 @@ impl Mover<'_> {
     /// else the plane of wall `fallback`.
     pub fn wall_hit(&self, origin: Vector, dir: Vector, fallback: Wall) -> Option<(Wall, Vector)> {
         let ([sx, sz], h) = self.room();
-        let (mut best, mut alt): (Option<(f32, Wall, Vector)>, Option<(f32, Wall, Vector)>) = (None, None);
+        let mut best: Option<Hit> = None;
+        let mut alt: Option<Hit> = None;
         for w in WALLS {
             let (o, lim, olim) = if w.axis == 0 { (2, sx / 2.0, sz / 2.0) } else { (0, sz / 2.0, sx / 2.0) };
             if dir[w.axis].abs() < 1e-9 {
@@ -667,6 +671,25 @@ mod tests {
         let d = Rotation::from_axis_angle(Vector::X, std::f32::consts::FRAC_PI_2);
         let mv = m.plan_stack(bottom, d, m.frame_of(bottom).centre + Vector::new(2.0, 0.0, 0.0), None);
         assert!(mv.drops);
+    }
+
+    #[test]
+    fn inner_colliders_can_be_skipped_and_come_back_when_bared() {
+        let (mut scene, assets, with) = setup("apart4.json");
+        assert_eq!(with.covered_colliders(), 0);
+        scene.skip_covered = true;
+        let mut sim = Sim::new(&scene, &assets);
+        let skipped = sim.covered_colliders();
+        assert!(skipped > 20, "the TV shells hide many colliders: {skipped}");
+        // a strong blast breaks bodies up: what it bares takes part in contacts again, and nothing falls through the floor
+        let charge = sim.charge_at("tv0", "c0", "blast", 2.0);
+        sim.detonate(&[charge]);
+        assert!(sim.covered_colliders() < skipped);
+        for _ in 0..360 {
+            sim.tick();
+        }
+        let lowest = sim.object_min_y().iter().map(|o| o.1).fold(f32::INFINITY, f32::min);
+        assert!(lowest > -0.1, "something fell through the floor: {lowest}");
     }
 
     #[test]

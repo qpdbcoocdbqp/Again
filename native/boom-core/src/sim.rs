@@ -1,5 +1,6 @@
 //! Port of app/boom/web/physics.js: room, objects, contact filter, settling, detonation and the live step.
 //! Same constants and rules as the web version (not bit-identical to it: a different Rapier and float code).
+use crate::cover;
 use crate::asset::Asset;
 use crate::fracture::{fracture, rng_for, Rng};
 use crate::geom::{Geom, Measure, MIN_COLLIDER_THICKNESS};
@@ -101,6 +102,10 @@ pub struct Scene {
     pub objects: Vec<Object>,
     #[serde(default)]
     pub room: Option<Room>,
+    /// Leave the colliders hidden inside their body out of contacts (see `cover`): faster, with slightly different
+    /// results.
+    #[serde(default)]
+    pub skip_covered: bool,
 }
 
 // ---------------------------------------------------------------- bookkeeping
@@ -193,6 +198,7 @@ pub struct Sim {
     pub pieces: HashMap<ColliderHandle, Piece>,
     joints: Vec<JointWrap>,
     filter: Filter,
+    skip_covered: bool,
     pub objects: Vec<(String, String, [f32; 3])>, // id, asset, origin
     room: (f32, f32, f32),
     pub order: Vec<usize>,
@@ -229,6 +235,7 @@ impl Sim {
             pieces: HashMap::new(),
             joints: vec![],
             filter: Filter { info: HashMap::new(), statics: HashSet::new(), ignored: Mutex::new(HashSet::new()), steps: 0 },
+            skip_covered: scene.skip_covered,
             objects: vec![],
             room: (6.0, 6.0, 4.0),
             order: vec![],
@@ -299,7 +306,7 @@ impl Sim {
         self.objects.push((o.id.clone(), o.asset.clone(), o.pose.pos));
         let filtered = a.physics.bodies.len() > 1;
         let first = self.bodies.len();
-        for b in &a.physics.bodies {
+        for (bi, b) in a.physics.bodies.iter().enumerate() {
             let rb = self.world.insert_body(RigidBodyBuilder::dynamic().pose(Pose::from_parts(t, q)).angular_damping(0.05));
             let wi = self.bodies.len();
             self.bodies.push(Wrap { rb, object: oi, pieces: vec![], mass0: 0.0, radius: 0.0, key: String::new(), alive: true, mounted: false });
@@ -312,6 +319,13 @@ impl Sim {
                     shell: part.shell_m, friction: part.friction, restitution: part.restitution, body: wi,
                 };
                 self.attach(piece, filtered);
+            }
+            if self.skip_covered {
+                let handles = self.bodies[wi].pieces.clone();
+                let flags = a.covered.lock().unwrap().entry(bi).or_insert_with(|| cover::covered(&self.solids(&handles), None)).clone();
+                for (h, _) in handles.iter().zip(flags).filter(|x| x.1) {
+                    self.world.colliders[*h].set_collision_groups(InteractionGroups::none());
+                }
             }
             let w = &mut self.bodies[wi];
             w.mass0 = w.pieces.iter().map(|h| self.pieces[h].mass).sum();
@@ -348,6 +362,15 @@ impl Sim {
             let handle = self.world.insert_impulse_joint(self.bodies[b0].rb, self.bodies[b1].rb, data);
             self.joints.push(JointWrap { handle, a: b0, b: b1, axis, damping });
         }
+    }
+
+    fn solids(&self, handles: &[ColliderHandle]) -> Vec<Option<cover::Solid>> {
+        handles.iter().map(|h| cover::solid(self.world.colliders[*h].shape())).collect()
+    }
+
+    /// Number of colliders left out of contacts because their body hides them.
+    pub fn covered_colliders(&self) -> usize {
+        self.pieces.keys().filter(|h| self.world.colliders[**h].collision_groups() == InteractionGroups::none()).count()
     }
 
     fn attach(&mut self, piece: Piece, filtered: bool) -> ColliderHandle {
@@ -616,6 +639,9 @@ impl Sim {
             if info[i].k < 2 && self.bodies[self.pieces[&info[i].col].body].pieces.len() == 1 { info[i].detach = false; }
         }
         // 2. detach and fracture
+        let mut damaged: Vec<usize> = info.iter().filter(|it| it.detach).map(|it| self.pieces[&it.col].body).collect();
+        damaged.sort_unstable();
+        damaged.dedup();
         for it in info.iter().filter(|it| it.detach) {
             let old = self.pieces[&it.col].body;
             let (lv, av, com, pose) = before[old];
@@ -651,6 +677,25 @@ impl Sim {
                 let rng = &mut self.rng[object];
                 let r: [f32; 3] = std::array::from_fn(|_| (rng.next() as f32 - 0.5) * spin);
                 b.set_angvel(av + v(r), true);
+            }
+        }
+        // a body that lost chunks may have bared colliders that were inside it: they take part in contacts again, as if
+        // created now (so the filter ignores the ones overlapping a fragment of the same object)
+        if self.skip_covered {
+            for wi in damaged {
+                let handles = self.bodies[wi].pieces.clone();
+                let active: Vec<bool> = handles.iter().map(|h| self.world.colliders[*h].collision_groups() != InteractionGroups::none()).collect();
+                let flags = cover::covered(&self.solids(&handles), Some(&active));
+                for ((h, covered), active) in handles.iter().zip(flags).zip(active) {
+                    if covered || active {
+                        continue;
+                    }
+                    self.world.colliders[*h].set_collision_groups(InteractionGroups::all());
+                    self.world.colliders[*h].set_active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS);
+                    if let Some(born) = self.filter.info.get_mut(h) {
+                        born.1 = self.steps;
+                    }
+                }
             }
         }
         // 3. pieces that stay push their body; joints snap
@@ -762,6 +807,7 @@ impl Sim {
             bodies: self.bodies.clone(),
             pieces: self.pieces.clone(),
             joints: self.joints.clone(),
+            skip_covered: self.skip_covered,
             filter: Filter { info: f.info.clone(), statics: f.statics.clone(), ignored: Mutex::new(f.ignored.lock().unwrap().clone()), steps: f.steps },
             objects: self.objects.clone(),
             room: self.room,

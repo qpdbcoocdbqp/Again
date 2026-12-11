@@ -83,6 +83,8 @@ pub struct Asset {
     pub name: String,
     pub physics: Physics,
     pub chunks: HashMap<String, Chunk>,
+    /// Which colliders of each body are covered (see `cover`), worked out when first asked for.
+    pub covered: std::sync::Mutex<HashMap<usize, Vec<bool>>>,
 }
 
 impl Asset {
@@ -120,6 +122,6 @@ impl Asset {
             let hull = hull_points(&geom, &m, part.shell_m.max(MIN_COLLIDER_THICKNESS));
             chunks.insert(rec.node.clone(), Chunk { rec: rec.clone(), geom, m, hull });
         }
-        Ok(Asset { name, physics, chunks })
+        Ok(Asset { name, physics, chunks, covered: Default::default() })
     }
 }

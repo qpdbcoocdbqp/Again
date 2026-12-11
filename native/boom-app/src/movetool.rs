@@ -114,6 +114,24 @@ impl Game {
         Ok(())
     }
 
+    /// Switch the colliders hidden inside their body on or off, and rebuild the scene as it rests.
+    pub fn toggle_inner_colliders(&mut self) {
+        self.scene.skip_covered = !self.scene.skip_covered;
+        match self.rebuild_scene() {
+            Ok(()) => {
+                self.note = if self.scene.skip_covered {
+                    format!("Inner colliders off: {} hidden colliders skipped (faster; explosions come out slightly differently).", self.sim.covered_colliders())
+                } else {
+                    "Inner colliders on: every collider takes part in contacts.".into()
+                };
+            }
+            Err(e) => {
+                self.scene.skip_covered = !self.scene.skip_covered;
+                self.note = e;
+            }
+        }
+    }
+
     /// Whether a rebuild can skip settling: the scene holds the poses its objects rest in, and nothing is dropped.
     fn at_rest(&self) -> bool {
         !self.needs_settle

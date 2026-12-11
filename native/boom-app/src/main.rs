@@ -78,6 +78,7 @@ enum Action {
     Mount(Option<Mount>), // where the selected object is: floor (None), ceiling or wall
     Library, // open / close the library window (handled where the Library resource is)
     Help,    // the key list and debug numbers
+    InnerColliders, // colliders hidden inside their body take part in contacts or not
     Placement(Placement),
     Kind(Kind),
     Yield(i32), // steps of YIELD_STEP
@@ -185,11 +186,12 @@ fn load_scene(path: &Path) -> Scene {
 impl Game {
     /// The start: an empty room.
     fn empty(data: PathBuf) -> Game {
-        Game::build(data, PathBuf::new(), Scene { seed: 42, charges: vec![], objects: vec![], room: None })
+        Game::build(data, PathBuf::new(), Scene { seed: 42, charges: vec![], objects: vec![], room: None, skip_covered: false })
     }
 
     fn open(data: PathBuf, scene_path: PathBuf) -> Game {
-        let scene = load_scene(&scene_path);
+        let mut scene = load_scene(&scene_path);
+        scene.skip_covered |= std::env::var_os("BOOM_SKIP_COVERED").is_some(); // for measuring
         Game::build(data, scene_path, scene)
     }
 
@@ -338,6 +340,7 @@ impl Game {
             Action::Undo if self.tool == Tool::Move => self.mode == Mode::Aim && !self.history.is_empty(),
             Action::Undo | Action::Clear => self.mode == Mode::Aim && !self.charges.is_empty(),
             Action::Tool(_) | Action::Library | Action::Help => true,
+            Action::InnerColliders => self.mode != Mode::Live,
             Action::Flip => self.mode == Mode::Aim && self.selection().is_some_and(|(_, oi)| self.scene.objects[oi].pose.mount != Some(Mount::Ceiling)),
             Action::Turn | Action::ResetPose => self.mode == Mode::Aim && self.selection().is_some(),
             Action::Remove => self.mode == Mode::Aim && self.selected.is_some(),
@@ -351,6 +354,7 @@ impl Game {
             Action::Placement(p) => self.placement == p,
             Action::Kind(k) => self.kind == k,
             Action::Tool(t) => self.tool == t,
+            Action::InnerColliders => !self.scene.skip_covered,
             Action::Mount(to) => self.selection().is_some_and(|(_, oi)| self.scene.objects[oi].pose.mount == to),
             _ => false,
         }
@@ -383,6 +387,7 @@ impl Game {
             Action::Mount(to) => self.mount_selected(to),
             Action::Library => {}
             Action::Help => self.help = !self.help,
+            Action::InnerColliders => self.toggle_inner_colliders(),
             Action::Placement(p) => self.placement = p,
             Action::Kind(k) => self.kind = k,
             Action::Yield(n) => self.yld = (self.yld + n as f32 * YIELD_STEP).clamp(YIELD_STEP, MAX_YIELD),
@@ -626,6 +631,7 @@ fn spawn_panel(commands: &mut Commands) {
                         children![(Text::new("Library [L]"), TextFont { font_size: FontSize::Px(15.0), ..default() }, TextColor(TEXT_ON), libui::LibButtonLabel)],
                     ),
                     gap(),
+                    button(Action::InnerColliders, "Inner colliders [K]", 90.0),
                     button(Action::Help, "? [F1]", 40.0),
                     (
                         ReplayBox,
@@ -830,7 +836,8 @@ fn keys(input: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game>, mut lib: ResMu
     if input.just_pressed(KeyCode::Delete) {
         acts.push(if game.tool == Tool::Move { Action::Remove } else { Action::Clear });
     }
-    for (k, a) in [(KeyCode::KeyR, Action::Again), (KeyCode::KeyN, Action::NewSeed), (KeyCode::Backspace, Action::Aim)]
+    for (k, a) in [(KeyCode::KeyR, Action::Again), (KeyCode::KeyN, Action::NewSeed), (KeyCode::Backspace, Action::Aim),
+        (KeyCode::KeyK, Action::InnerColliders)]
     {
         if input.just_pressed(k) {
             acts.push(a);
@@ -1254,7 +1261,7 @@ fn hud(game: Res<Game>, adapter: Option<Res<RenderAdapterInfo>>, diag: Res<Diagn
         let limit = if game.settled.settle_steps >= boom_core::sim::MAX_SETTLE_STEPS { " (hit its step limit: something is still moving)" } else { "" };
         text.push_str(&format!(
             "\n\nSpace detonate / replay    R again (same seed)    N new seed    Backspace reset to before the explosion\n\
-             C charge tool    M move tool    L library    Del remove object (Move tool)    F1 this help\n\
+             C charge tool    M move tool    L library    Del remove object (Move tool)    K inner colliders on / off    F1 this help\n\
              Charge tool: click an object to place a charge, click a charge (or its list entry) to remove it, right click too.\n\
              I surface / inside    T blast / shaped    [ ] yield (Shift: bigger steps)    Ctrl+Z undo    Del clear\n\
              Move tool: drag an object, Shift+drag turns / tips it, Esc or click the floor deselects, Ctrl+Z undoes a move.\n\
@@ -1398,7 +1405,7 @@ fn shots(mut commands: Commands, mut s: ResMut<Shots>, mut game: ResMut<Game>, d
         1 if since >= 20 => shot("live"),
         2 if game.mode == Mode::Done || since >= 3000 => { shot("done"); game.act(Action::Replay); }
         3 if since >= 25 => { shot("replay"); game.act(Action::Replay); }
-        4 if since >= 10 => { shot("paused"); game.request_open(scene_file("perf_c.json")); game.flush(); }
+        4 if since >= 10 => { shot("paused"); game.request_open(scene_file("stack4.json")); game.flush(); }
         5 if since >= 60 => shot("scene"),
         6 if since >= 10 => { game.request_open(scene_file("apart4.json")); game.flush(); }
         7 if since >= 60 => {
@@ -1452,21 +1459,26 @@ fn shots(mut commands: Commands, mut s: ResMut<Shots>, mut game: ResMut<Game>, d
             game.flush();
             info!("selftest floor again: pos {:?}, mount {:?}", game.scene.objects[0].pose.pos, game.scene.objects[0].pose.mount);
         }
-        14 if since >= 10 => {
+        14 if since >= 5 => {
+            game.act(Action::InnerColliders);
+            info!("selftest inner colliders off: {} skipped, note {:?}", game.sim.covered_colliders(), game.note);
+        }
+        15 if since >= 30 => shot("inner_off"),
+        16 if since >= 10 => {
             // BOOM_SELFTEST_DOWNLOAD=<catalog name>: download it through the library window, then delete it again
             match std::env::var("BOOM_SELFTEST_DOWNLOAD") {
                 Ok(name) => lib.selftest_start(&name),
                 Err(_) => { exit.write(AppExit::Success); s.stage = 99; return; }
             }
         }
-        15 if !lib.busy() || since >= 3000 => shot("library"),
-        16 if since >= 5 => {
+        17 if !lib.busy() || since >= 3000 => shot("library"),
+        18 if since >= 5 => {
             if let Ok(name) = std::env::var("BOOM_SELFTEST_DOWNLOAD") {
                 lib.selftest_finish(&name);
             }
         }
-        17 if since >= 20 => { shot("library_after"); }
-        18 if since >= 10 => { exit.write(AppExit::Success); }
+        19 if since >= 20 => { shot("library_after"); }
+        20 if since >= 10 => { exit.write(AppExit::Success); }
         _ => return,
     }
     s.stage += 1;
