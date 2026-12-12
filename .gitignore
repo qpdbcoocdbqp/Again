@@ -6,6 +6,9 @@ uv.lock
 # Downloaded assets, previews and catalog (re-creatable)
 data/
 
+# local developer tools of the native game (benchmarks, probes)
+native/dev/
+
 # polyscope / Dear ImGui window state
 .polyscope.ini
 imgui.ini
