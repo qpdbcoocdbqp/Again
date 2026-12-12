@@ -417,25 +417,38 @@ impl Sim {
         let mut quiet = 0;
         while self.steps < MAX_SETTLE_STEPS && quiet < QUIET_STEPS {
             self.tick();
-            let mut moving = false;
+            let (mut moving, mut ready) = (false, false);
             for (i, (_, ws)) in objects.iter().enumerate() {
                 if ws.iter().all(|h| self.world.bodies[*h].is_sleeping()) {
+                    still[i] = 0; // woken later: counts again from 0
                     continue;
                 }
                 let at_rest = ws.iter().all(|h| {
                     let b = &self.world.bodies[*h];
                     b.linvel().length() < REST_SPEED && b.angvel().length() < REST_SPIN
                 });
-                let n = if at_rest { still[i] + 1 } else { 0 };
-                if n < REST_STEPS {
-                    still[i] = n;
+                still[i] = if at_rest { still[i] + 1 } else { 0 };
+                if still[i] < REST_STEPS {
                     moving = true;
-                    continue;
+                } else {
+                    ready = true;
                 }
-                for h in ws {
-                    self.world.bodies[*h].sleep();
+            }
+            if ready {
+                // the groups only when one may fall asleep (finding them costs about as much as a step)
+                for group in self.touching_groups(&objects) {
+                    let asleep = |i: usize| objects[i].1.iter().all(|h| self.world.bodies[*h].is_sleeping()); // counts as at rest
+                    if group.iter().all(|&i| asleep(i)) || group.iter().any(|&i| !asleep(i) && still[i] < REST_STEPS) {
+                        continue;
+                    }
+                    for h in group.iter().flat_map(|&i| &objects[i].1) {
+                        let b = &mut self.world.bodies[*h];
+                        b.set_linvel(Vector::ZERO, false);
+                        b.set_angvel(Vector::ZERO, false);
+                        b.sleep();
+                    }
                 }
-                still[i] = 0;
+                moving |= objects.iter().any(|(_, ws)| !ws.iter().all(|h| self.world.bodies[*h].is_sleeping()));
             }
             if !moving {
                 break;
@@ -444,6 +457,37 @@ impl Sim {
         }
         self.world.integration_parameters.num_internal_pgs_iterations = pgs;
         self.set_joint_damping(false);
+    }
+
+    /// The objects (indices into `objects`: object index -> dynamic bodies) in groups that touch each other, directly or
+    /// through others (contacts with points between their colliders; the room does not join them). A group only falls
+    /// asleep as a whole: an object asleep under an awake one keeps stale contact impulses, which blow up later.
+    fn touching_groups(&self, objects: &[(usize, Vec<RigidBodyHandle>)]) -> Vec<Vec<usize>> {
+        fn find(root: &[usize], mut i: usize) -> usize {
+            while root[i] != i {
+                i = root[i];
+            }
+            i
+        }
+        let index: HashMap<usize, usize> = objects.iter().enumerate().map(|(i, (o, _))| (*o, i)).collect();
+        let mut root: Vec<usize> = (0..objects.len()).collect();
+        for pair in self.world.narrow_phase.contact_pairs() {
+            if !pair.manifolds().iter().any(|m| !m.points.is_empty()) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (self.pieces.get(&pair.collider1), self.pieces.get(&pair.collider2)) else { continue };
+            let (Some(&a), Some(&b)) = (index.get(&a.object), index.get(&b.object)) else { continue };
+            let (a, b) = (find(&root, a), find(&root, b));
+            if a != b {
+                root[a.max(b)] = a.min(b);
+            }
+        }
+        let mut groups = vec![vec![]; objects.len()];
+        for i in 0..objects.len() {
+            groups[find(&root, i)].push(i);
+        }
+        groups.retain(|g| !g.is_empty());
+        groups
     }
 
     fn set_joint_damping(&mut self, settle: bool) {
@@ -492,14 +536,31 @@ impl Sim {
         w.pieces.iter().flat_map(|h| self.pieces[h].hull.iter().map(move |p| pose.transform_point(v(*p)))).collect()
     }
 
+    /// Safety net (the JS Sim.liftFromFloor): a body whose lowest point is deeper under the floor than FLOOR_SINK is put
+    /// back on it, and so is a body with a piece lying entirely under the floor (too thin to show, so it would vanish).
+    /// The test looks at every piece, not at the body's centre: a body with a sunk piece can have its centre above it.
     fn lift_from_floor(&mut self) {
         for wi in 0..self.bodies.len() {
             let w = &self.bodies[wi];
-            if !w.alive || self.world.bodies[w.rb].center_of_mass().y > -FLOOR_SINK / 2.0 {
+            if !w.alive {
                 continue;
             }
-            let low = self.hull_world(w).iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
-            if low > -FLOOR_SINK {
+            let pose = *self.world.bodies[w.rb].position();
+            let (mut low, mut sunk) = (f32::INFINITY, false);
+            for h in &w.pieces {
+                let hull = &self.pieces[h].hull;
+                if hull.is_empty() {
+                    continue;
+                }
+                let mut top = f32::NEG_INFINITY;
+                for p in hull.iter() {
+                    let y = pose.transform_point(v(*p)).y;
+                    low = low.min(y);
+                    top = top.max(y);
+                }
+                sunk |= top < 0.0;
+            }
+            if !sunk && low > -FLOOR_SINK {
                 continue;
             }
             let b = &mut self.world.bodies[w.rb];

@@ -86,6 +86,18 @@ function toLocal(rb, p) {
   const q = rb.rotation();
   return rotate({ x: -q.x, y: -q.y, z: -q.z, w: q.w }, sub(p, arr(rb.translation())));
 }
+/** World y of the local point (x, y, z) of a body with rotation q and translation t (no allocation: a hot loop). */
+function worldY(q, t, x, y, z) {
+  const tx = 2 * (q.y * z - q.z * y), ty = 2 * (q.z * x - q.x * z);
+  return t.y + y + q.w * ty + (q.z * tx - q.x * (2 * (q.x * y - q.y * x)));
+}
+/** Largest distance from a body's origin to a point of its hulls. Rotation keeps distances, so no point of the body
+ *  lies lower than translation.y - reach. */
+function hullReach(w) {
+  let r = 0;
+  for (const p of w.pieces) for (let i = 2; i < p.hull.length; i += 3) r = Math.max(r, Math.hypot(p.hull[i - 2], p.hull[i - 1], p.hull[i]));
+  return r;
+}
 
 export class Sim {
   /** scene: see scene.js; assets: asset name -> data from assets.js. Builds the world and lets it settle; or, given
@@ -375,14 +387,28 @@ export class Sim {
 
   /** Safety net: a thin, tilted hull can lose its ground contact (the manifold flips between the plate's ends and the
    *  solver pushes with ~0 impulse) and then falls through the 0.5 m floor. Such a body is put back on the floor and
-   *  stops falling. Only bodies whose centre is already below the floor are checked, so the common case costs nothing. */
+   *  stops falling. A body is also lifted when one of its pieces lies entirely under the floor: a thin piece sunk that
+   *  far is invisible. The early out uses the body's reach, not its centre: a body with a sunk piece can have its
+   *  centre well above the floor, and only bodies that can reach below it are checked. */
   liftFromFloor() {
     for (const w of this.bodies.values()) {
-      if (w.rb.worldCom().y > -FLOOR_SINK / 2) continue;
-      let low = Infinity;
-      for (const p of w.pieces) for (let i = 1; i < p.hull.length; i += 3) low = Math.min(low, toWorld(w.rb, [p.hull[i - 1], p.hull[i], p.hull[i + 1]])[1]);
-      if (low > -FLOOR_SINK) continue;
-      const t = w.rb.translation(), v = w.rb.linvel();
+      const t = w.rb.translation();
+      w.reach ??= hullReach(w);  // pieces only leave a body after detonation, so the cached bound stays valid
+      if (t.y - w.reach > 0) continue;
+      const q = w.rb.rotation();
+      let low = Infinity, sunk = false;
+      for (const p of w.pieces) {
+        if (!p.hull.length) continue;
+        let top = -Infinity;
+        for (let i = 2; i < p.hull.length; i += 3) {
+          const y = worldY(q, t, p.hull[i - 2], p.hull[i - 1], p.hull[i]);
+          low = Math.min(low, y);
+          top = Math.max(top, y);
+        }
+        if (top < 0) sunk = true;
+      }
+      if (!sunk && low > -FLOOR_SINK) continue;
+      const v = w.rb.linvel();
       w.rb.setTranslation({ x: t.x, y: t.y - low, z: t.z }, true);
       if (v.y < 0) w.rb.setLinvel({ x: v.x, y: 0, z: v.z }, true);
     }
