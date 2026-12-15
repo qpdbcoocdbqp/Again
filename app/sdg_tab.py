@@ -1,22 +1,21 @@
-"""3D preview web UI for recipe-driven material/scene variation (MVP).
+"""Materials (SDG) tab: 3D preview of recipe-driven material/scene variation, hosted by src/app.py.
 
-    python -m app.sdg_app            # http://127.0.0.1:7870
+The tab follows the page's shared asset dropdown; the browser asks Python only to build an asset's GLB, randomize,
+validate and read/write YAML.
 """
 import logging
 from functools import lru_cache
 from pathlib import Path
 
-import click
 import gradio as gr
 
 from app import recipe as rc
 from app.asset import find_screen, list_assets, load_parts, size_of
 from app.glb import build_glb
 from app.sampler import randomize as sample
-from src.model_viewer import MV_PATH, ensure_model_viewer
+from src.model_viewer import MV_PATH
 from src.simready import CACHE_DIR
 
-DEFAULT_ASSET = "TV_a01"  # opened first when it is downloaded
 UI_DIR = Path(__file__).parent / "ui"
 log = logging.getLogger(__name__)
 
@@ -41,14 +40,8 @@ def file_url(p: Path) -> str:
 # ---------------------------------------------------------------- functions the browser calls
 # Gradio hands a server function a single argument, so the browser sends one object; every call that works on a
 # recipe also names the asset the page currently shows ("asset"), which load() checks against data/.
-def init(asset: str | None = None) -> dict:
-    """Everything the page needs to show `asset` (default: TV_a01 if downloaded, else the first one found). A failure
-    comes back as {"error": message}, so the page can keep showing the previous asset."""
-    assets = list_assets()
-    if not assets:
-        return {"error": f"no asset found under {CACHE_DIR}/; download one with: python -m src.simready show <name>"}
-    if asset is None:
-        asset = DEFAULT_ASSET if DEFAULT_ASSET in assets else assets[0]
+def init(asset: str) -> dict:
+    """Everything the page needs to show `asset`. A failure comes back as {"error": message}, so the page can say so."""
     try:
         a = load(asset)
     except Exception as e:  # UI boundary: any unreadable asset must become a message, not a dead page
@@ -56,7 +49,6 @@ def init(asset: str | None = None) -> dict:
         return {"error": f"{asset}: {e}"}
     return {
         "asset": asset,
-        "assets": assets,
         "src": file_url(a["glb"]),
         "mv": file_url(MV_PATH),
         "size_m": [round(float(x), 4) for x in a["size"]],
@@ -106,27 +98,14 @@ def load_yaml(req: dict) -> dict:
     return {"recipe": None if errs else r, "errors": errs}
 
 
-# ---------------------------------------------------------------- page
-def build_demo() -> gr.Blocks:
-    with gr.Blocks(title="SDG Material Preview") as demo:
-        gr.HTML(html_template=(UI_DIR / "ui.html").read_text(encoding="utf-8"),
-                css_template=(UI_DIR / "ui.css").read_text(encoding="utf-8"),
-                js_on_load=(UI_DIR / "ui.js").read_text(encoding="utf-8"),
-                server_functions=[init, randomize, dump_yaml, load_yaml, validate])
-    return demo
-
-
-@click.command()
-@click.option("--host", default="127.0.0.1", show_default=True)
-@click.option("--port", default=7870, show_default=True)
-def main(host: str, port: int):
-    """Material / scene recipe preview in 3D (Gradio)."""
-    ensure_model_viewer()
-    first = init()  # fail early (and build the first GLB) before the page opens
-    if "error" in first:
-        raise click.ClickException(first["error"])
-    build_demo().launch(server_name=host, server_port=port, allowed_paths=[str(CACHE_DIR)])
-
-
-if __name__ == "__main__":
-    main()
+# ---------------------------------------------------------------- tab
+def build_tab(asset: gr.Dropdown) -> None:
+    """Add the "Materials (SDG)" tab. Its page gets the selected asset's name and only starts working (builds the GLB)
+    once the tab is on screen."""
+    with gr.Tab("Materials (SDG)"):
+        page = gr.HTML(value=asset.value or "",
+                       html_template=(UI_DIR / "ui.html").read_text(encoding="utf-8"),
+                       css_template=(UI_DIR / "ui.css").read_text(encoding="utf-8"),
+                       js_on_load=(UI_DIR / "ui.js").read_text(encoding="utf-8"),
+                       server_functions=[init, randomize, dump_yaml, load_yaml, validate])
+    asset.change(lambda name: name or "", asset, page)

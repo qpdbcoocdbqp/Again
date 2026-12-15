@@ -120,20 +120,17 @@ def test_duplicate_part_names_are_made_unique():
     assert [p.name for p in _unique_names([mk("a"), mk("b"), mk("a"), mk("a")])] == ["a", "b", "a~2", "a~3"]
 
 
-def test_sdg_app_server_functions():
-    from app import sdg_app
-    assert sdg_app.randomize({"recipe": DEFAULTS, "seed": -1})["errors"]
-    ok = sdg_app.randomize({"recipe": DEFAULTS, "seed": 5})
+def test_sdg_tab_server_functions():
+    from app import sdg_tab
+    req = {"recipe": DEFAULTS, "asset": ASSET}
+    assert sdg_tab.randomize({**req, "seed": -1})["errors"]
+    ok = sdg_tab.randomize({**req, "seed": 5})
     assert ok["errors"] == [] and ok["recipe"]["seed"] == 5
-    assert sdg_app.load_yaml({"text": "asset: ../x\n"})["errors"]
-    assert sdg_app.load_yaml({"text": "scene: 5\n"})["errors"] == ["scene must be a mapping"]
-    assert sdg_app.dump_yaml(DEFAULTS)["yaml"].startswith("name:")
-    try:
-        sdg_app.init("../x")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("init accepted another asset")
+    assert sdg_tab.load_yaml({"text": "asset: ../x\n", "asset": ASSET})["errors"]
+    assert sdg_tab.load_yaml({"text": "scene: 5\n", "asset": ASSET})["errors"] == ["scene must be a mapping"]
+    assert sdg_tab.dump_yaml(req)["yaml"].startswith("name:")
+    assert sdg_tab.init(ASSET)["asset"] == ASSET
+    assert "error" in sdg_tab.init("../x")  # another asset name never becomes a path
 
 
 if __name__ == "__main__":

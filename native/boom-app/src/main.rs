@@ -1489,7 +1489,7 @@ fn shots(mut commands: Commands, mut s: ResMut<Shots>, mut game: ResMut<Game>, d
 /// presses the left button, drags 150 px, takes a screenshot of the preview, releases, and logs where the object went
 /// and whether the camera stayed put. Run with a scene with several objects, e.g. `-- boom-core/scenes/apart4.json`.
 #[allow(clippy::too_many_arguments, reason = "a Bevy system: each argument is one resource or query it needs")]
-fn drive(mut commands: Commands, mut game: ResMut<Game>, mut buttons: ResMut<ButtonInput<MouseButton>>, mut windows: Query<&mut Window, With<PrimaryWindow>>,
+fn drive(mut commands: Commands, mut game: ResMut<Game>, mut buttons: ResMut<ButtonInput<MouseButton>>, mut keys: ResMut<ButtonInput<KeyCode>>, mut windows: Query<&mut Window, With<PrimaryWindow>>,
     cam: Query<(&Camera, &GlobalTransform), With<Camera3d>>, orbit: Res<Orbit>, mut frame: Local<u32>, mut saved: Local<Option<([f32; 3], f32)>>,
     mut grab: Local<Vec2>, mut before: Local<Vec<[f32; 3]>>, mut exit: MessageWriter<AppExit>) {
     *frame += 1;
@@ -1526,7 +1526,12 @@ fn drive(mut commands: Commands, mut game: ResMut<Game>, mut buttons: ResMut<But
         160 => buttons.press(MouseButton::Left),
         165 => {
             let p = *grab;
-            window.set_physical_cursor_position(Some(bevy::math::DVec2::new((p.x as f64 + 150.0) * scale, p.y as f64 * scale)));
+            // BOOM_DRIVE_TILT=<px>: Shift+drag that many px downwards (tips the object) instead of sliding it 150 px
+            let to = match std::env::var("BOOM_DRIVE_TILT").ok().and_then(|v| v.parse::<f64>().ok()) {
+                Some(px) => { keys.press(KeyCode::ShiftLeft); (p.x as f64, p.y as f64 + px) }
+                None => (p.x as f64 + 150.0, p.y as f64),
+            };
+            window.set_physical_cursor_position(Some(bevy::math::DVec2::new(to.0 * scale, to.1 * scale)));
         }
         180 => {
             if let Some(dir) = std::env::var_os("BOOM_DRIVE") {

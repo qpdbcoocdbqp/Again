@@ -8,6 +8,7 @@ import numpy as np
 import trimesh
 from PIL import Image
 
+from app.sdg_tab import build_tab as build_sdg_tab
 from src.catalog import DB_PATH, SORTS, query
 from src.model_viewer import MV_PATH, ensure_model_viewer
 from src.simready import (CACHE_DIR, bounds, decimate, download_asset, find_thumbnail, load_meshes, part_color,
@@ -175,21 +176,26 @@ def on_catalog(keyword: str, sort: str):
 
 
 # ---------------------------------------------------------------- UI
+PAGE_CSS = "#refresh { align-self: flex-end; }"  # Gradio 6 takes page CSS in launch(), not in Blocks()
+
 with gr.Blocks(title="SimReady Viewer") as demo:
     gr.Markdown("# SimReady Asset Viewer")
+    with gr.Row(equal_height=False):  # the asset is shared by the Viewer and Materials tabs
+        choices = cached_assets()
+        asset = gr.Dropdown(choices, value=choices[0] if choices else None, label="Downloaded assets (data/)",
+                            allow_custom_value=True, scale=5)  # choices change at runtime (downloads)
+        refresh = gr.Button("Refresh list", size="sm", scale=0, min_width=120, elem_id="refresh")
     with gr.Tab("Viewer"):
         gr.Markdown("Left-drag to rotate, right-drag to pan, scroll to zoom; adjust each part's opacity in the list on the right")
         with gr.Row():
             with gr.Column(scale=1, min_width=300):
-                choices = cached_assets()
-                asset = gr.Dropdown(choices, value=choices[0] if choices else None, label="Downloaded assets (data/)",
-                                    allow_custom_value=True)  # choices change at runtime (downloads)
-                refresh = gr.Button("Refresh list", size="sm")
                 level = gr.Radio(list(LEVELS), value="Original", label="Decimation (lower it if the browser lags from too many triangles)")
                 thumb = gr.Image(label="Official thumbnail", interactive=False, height=240)
                 info = gr.Markdown()
             with gr.Column(scale=3):
                 viewer = gr.HTML(html_template=VIEWER_HTML, css_template=VIEWER_CSS, js_on_load=VIEWER_JS)
+
+    build_sdg_tab(asset)
 
     with gr.Tab("Catalog"):
         with gr.Row():
@@ -222,9 +228,9 @@ with gr.Blocks(title="SimReady Viewer") as demo:
 @click.option("--port", default=7860, show_default=True, help="Port number")
 @click.option("--share", is_flag=True, help="Create a public Gradio share link")
 def main(host: str, port: int, share: bool):
-    """SimReady asset viewer (Gradio)."""
+    """SimReady asset viewer (Gradio): 3D viewer, material/scene preview (SDG) and catalog."""
     ensure_model_viewer()
-    demo.launch(server_name=host, server_port=port, share=share, allowed_paths=[str(CACHE_DIR)])
+    demo.launch(server_name=host, server_port=port, share=share, allowed_paths=[str(CACHE_DIR)], css=PAGE_CSS)
 
 
 if __name__ == "__main__":
