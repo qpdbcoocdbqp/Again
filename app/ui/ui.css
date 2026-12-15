@@ -1,5 +1,6 @@
 .sdg { display: flex; gap: 12px; align-items: flex-start; color: var(--body-text-color); }
 .sdg-left { flex: 0 0 400px; max-height: 86vh; overflow: auto; padding-right: 6px; }
+.sdg.empty .sdg-left { opacity: 0.35; pointer-events: none; }
 .sdg-right { flex: 1; min-width: 0; position: sticky; top: 8px; }
 .sdg h2 { margin: 0 0 6px; font-size: 18px; }
 .sdg h3 { margin: 14px 0 4px; font-size: 14px; border-bottom: 1px solid var(--border-color-primary); padding-bottom: 2px; }

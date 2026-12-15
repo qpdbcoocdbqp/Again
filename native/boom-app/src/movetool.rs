@@ -370,13 +370,20 @@ impl Game {
                 let o = p - s;
                 target += Vector::new(o.x, 0.0, o.z);
             }
+        let tipping = shift && !hung && delta.y != 0.0;
         let mv = m.plan_stack(oi, dq, target, wall);
         let previews = mv.poses.iter().map(|(k, pose)| {
             let from = m.frame_of(*k);
-            let dt = orientation(pose) * from.q.inverse();
             let bbox = &self.assets[&self.sim.objects[*k].1].physics.bbox;
-            Preview { object: *k, dt: Quat::from_xyzw(dt.x, dt.y, dt.z, dt.w), old_centre: v3(from.centre), new_centre: v3(centre_of(bbox, pose)),
-                half: Vec3::from_array(half_of(bbox, orientation(pose))), stacking: pose.pos[1] > 0.0 && pose.mount.is_none() }
+            let (mut q, mut centre) = (orientation(pose), v3(centre_of(bbox, pose)));
+            if *k == oi && tipping {
+                // while dragging, show the tilt as asked; release still snaps to the nearest stable face
+                q = (dq * from.q).normalize();
+                centre.y = centre.y.max(half_of(bbox, q)[1]);
+            }
+            let dt = q * from.q.inverse();
+            Preview { object: *k, dt: Quat::from_xyzw(dt.x, dt.y, dt.z, dt.w), old_centre: v3(from.centre), new_centre: centre,
+                half: Vec3::from_array(half_of(bbox, q)), stacking: pose.pos[1] > 0.0 && pose.mount.is_none() }
         }).collect();
         Some((mv, previews))
     }

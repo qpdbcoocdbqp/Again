@@ -1,4 +1,4 @@
-"""Local copy of Google's <model-viewer> web component, shared by the Gradio apps (src/app.py, app/sdg_app.py)."""
+"""Local copy of Google's <model-viewer> web component, used by the Gradio app (src/app.py)."""
 from src.vendor import VENDOR_DIR, fetch
 
 MV_URL = "https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"  # versioned URL: content is fixed

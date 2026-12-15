@@ -1,4 +1,5 @@
-// js_on_load for the gr.HTML in sdg_app.py. All editing happens in the browser (materials are edited live on the
+// js_on_load for the gr.HTML in app/sdg_tab.py. props.value is the asset name picked in the page's shared dropdown.
+// All editing happens in the browser (materials are edited live on the
 // loaded model, the GLB is never rebuilt); Python is only asked to randomize, validate and read/write YAML.
 const $ = (s) => element.querySelector(s);
 const $$ = (s) => [...element.querySelectorAll(s)];
@@ -6,7 +7,10 @@ const CONTENTS = ["off", "solid", "color_bars", "noise"];
 const RANGES = [["roughness", 0, 1, 0.01], ["metallic", 0, 1, 0.01], ["exposure", 0.01, 5, 0.05],
                 ["yaw", -360, 360, 1], ["pitch", -360, 360, 1], ["roll", -360, 360, 1]];
 
-let D = null;          // init payload from Python
+let D = null;          // init payload from Python (null: nothing shown)
+let shown = "";        // asset name the page was last asked to show
+let loadToken = 0;
+let mvLoad = null;    // import() of model-viewer, shared by every load
 let R = null;          // current recipe (same structure as the YAML)
 let viewer = null, mats = [], sel = -1, mask = false, texCache = {}, applyToken = 0;
 
@@ -173,6 +177,7 @@ function select(i) {
 
 // ---- controls -> recipe
 element.addEventListener("input", (e) => {
+  if (!D) return;
   const t = e.target;
   const row = t.closest(".sdg-part");
   if (row) {
@@ -242,10 +247,10 @@ async function loadYaml(file) {
 }
 
 element.addEventListener("change", (e) => {
-  if (e.target.classList.contains("f-asset")) { switchAsset(e.target.value); return; }
-  if (e.target.classList.contains("f-file") && e.target.files[0]) { loadYaml(e.target.files[0]); e.target.value = ""; }
+  if (D && e.target.classList.contains("f-file") && e.target.files[0]) { loadYaml(e.target.files[0]); e.target.value = ""; }
 });
 element.addEventListener("click", (e) => {
+  if (!D) return;
   const nm = e.target.closest(".sdg-part .nm");
   if (nm) return select(+nm.parentElement.dataset.i);
   const act = e.target.closest("button")?.dataset.act;
@@ -270,63 +275,70 @@ function onModelLoad() {
 function show(d) {
   D = d; R = JSON.parse(JSON.stringify(d.recipe));
   sel = -1; mats = []; texCache = {}; applyToken++;
-  const pick = $(".f-asset");
-  pick.replaceChildren(...d.assets.map((a) => new Option(a, a)));
-  pick.value = d.asset; pick.disabled = false;
+  $(".sdg").classList.remove("empty");
+  $(".sdg-asset").textContent = d.asset;
   showErrors([]);
   buildStatic();
   syncControls();
+  // A fresh viewer per asset: a detached viewer handed the same src again (A -> failed asset -> A) never reloads.
+  createViewer();
+  $(".sdg-view").replaceChildren(viewer);
   viewer.setAttribute("src", d.src);
 }
 
-async function switchAsset(name) {
-  const pick = $(".f-asset");
-  pick.disabled = true;
-  let d;
-  try { d = await server.init(name); } catch (err) { d = { error: String(err) }; }
-  if (d.error) {  // keep showing the current asset
-    showErrors([d.error]);
-    pick.value = D.asset; pick.disabled = false;
-    return;
-  }
-  show(d);
+function showNothing(message) {
+  D = R = null; mats = []; applyToken++;
+  $(".sdg").classList.add("empty");
+  $(".sdg-asset").textContent = "";
+  $(".sdg-view").textContent = message;
 }
 
-async function start() {
-  const view = $(".sdg-view");
-  view.textContent = "loading...";
-  let first;
-  try {
-    first = await server.init(null);  // null: Python picks the default asset (a call without arguments arrives as [])
-    if (!first.error) await import(first.mv);
-  } catch (err) {
-    first = { error: String(err) };
-  }
-  if (first.error) {
-    view.textContent = "failed to start: " + first.error;
-    return;
-  }
-
-  viewer = document.createElement("model-viewer");
+function createViewer() {
+  const v = viewer = document.createElement("model-viewer");
   viewer.setAttribute("camera-controls", "");
   viewer.setAttribute("camera-orbit", "90deg 80deg auto");
   viewer.setAttribute("shadow-softness", "0.8");
   viewer.setAttribute("interaction-prompt", "none");
-  viewer.addEventListener("load", onModelLoad);
+  viewer.addEventListener("load", () => v === viewer && onModelLoad());  // ignore a replaced viewer
   viewer.addEventListener("error", (e) => {  // "webglcontextlost" is also reported here but model-viewer recovers from it
-    if (e.detail?.type === "loadfailure") showErrors(["the 3D model failed to load: " + (e.detail.sourceError?.message || "unknown error")]);
+    if (v === viewer && e.detail?.type === "loadfailure") showErrors(["the 3D model failed to load: " + (e.detail.sourceError?.message || "unknown error")]);
   });
   let down = null;
   viewer.addEventListener("pointerdown", (e) => (down = [e.clientX, e.clientY]));
   viewer.addEventListener("pointerup", (e) => {  // click (not drag) selects the part under the cursor
-    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+    if (!D || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
     const m = viewer.materialFromPoint(e.clientX, e.clientY);
     const i = m ? mats.indexOf(m) : -1;
     if (i >= 0 && R.parts[D.parts[i].name].visible) select(i);  // hidden parts (alpha 0) are not pickable
     else if (sel >= 0) select(sel);
   });
-  view.replaceChildren(viewer);
-  show(first);
 }
 
-start();
+// Follow the shared asset dropdown (props.value). Nothing is built while this tab is hidden: the first time it is
+// on screen (or the asset changed meanwhile) the asset is loaded.
+async function sync() {
+  const name = props.value || "";
+  if (name === shown || !element.getClientRects().length) return;
+  shown = name;
+  const token = ++loadToken;
+  if (!name) return showNothing("no asset selected");
+  $(".sdg-view").textContent = "loading...";
+  let d;
+  try {
+    d = await server.init(name);
+    if (!d.error) await (mvLoad ??= import(d.mv));
+  } catch (err) {
+    mvLoad = null;
+    d = { error: String(err) };
+  }
+  if (token !== loadToken) return;  // the asset was switched while waiting
+  if (d.error) {
+    shown = "";  // try again the next time the tab comes on screen
+    return showNothing("cannot show " + d.error);
+  }
+  show(d);
+}
+
+new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && sync()).observe(element);
+watch("value", sync);
+sync();
