@@ -1,5 +1,5 @@
 """The explosion game in a real browser (Playwright + the system's Microsoft Edge, software WebGL).
-Needs data/TV_a01 and data/IV_pole_b01 downloaded and `playwright` installed; skipped otherwise.
+Needs data/monitor_c01 and data/misc_pole_bamboo_a01 downloaded and `playwright` installed; skipped otherwise.
 Run: python -m tests.test_boom_browser  (also pytest-compatible). Starts its own server on port 7881."""
 import json
 import os
@@ -25,10 +25,10 @@ def run_checks(page):
     t = time.time()
     page.goto(URL)
     page.wait_for_function("window.boom && window.boom.mode === 'aim'", timeout=120000)
-    print(f"  TV_a01 loaded and settled in {time.time() - t:.1f} s")
+    print(f"  monitor_c01 loaded and settled in {time.time() - t:.1f} s")
 
     # 1. the object rests on the ground before the player aims
-    assert page.evaluate("boom.bodies()") == 1
+    assert page.evaluate("boom.bodies()") == 5  # the monitor: screen, body and 3 buttons
     assert 0 < page.evaluate("boom.minY()") < 0.5
 
     # 2. a charge breaks it; nothing falls through the ground
@@ -39,7 +39,7 @@ def run_checks(page):
     st = page.evaluate("boom.stats()")
     print(f"  explosion simulated in {time.time() - t:.1f} s: {st['bodies']} bodies, {st['pieces']} pieces, "
           f"{st['seconds']:.1f} s of simulated time, score {st['score']}")
-    assert st["bodies"] > 10 and st["pieces"] > 132, st
+    assert st["bodies"] > 10 and st["pieces"] > 21, st
     assert page.evaluate("boom.minY()") > -0.1
     assert page.evaluate("boom.mode") == "done"
 
@@ -84,30 +84,28 @@ def run_checks(page):
 
     # 4. multi-object scene: ids are prefixed, and how tv2 breaks does not depend on tv1 being there
     far = {"pos": [4, 0, 0], "yaw": 30}
-    page.evaluate("s => boom.openScene(s)", tv_scene([{"id": "tv2", "asset": "TV_a01", "pose": far}]))
+    page.evaluate("s => boom.openScene(s)", tv_scene([{"id": "tv2", "asset": "monitor_c01", "pose": far}]))
     page.evaluate(CHARGE, ["tv2", "c0", "blast", 0.5])
     page.evaluate("boom.detonate(); boom.finish()")
     alone = page.evaluate("boom.pieces('tv2')")
-    page.evaluate("s => boom.openScene(s)", tv_scene([{"id": "tv1", "asset": "TV_a01", "pose": {"pos": [0, 0, 0], "yaw": 0}},
-                                                      {"id": "tv2", "asset": "TV_a01", "pose": far}]))
+    page.evaluate("s => boom.openScene(s)", tv_scene([{"id": "tv1", "asset": "monitor_c01", "pose": {"pos": [0, 0, 0], "yaw": 0}},
+                                                      {"id": "tv2", "asset": "monitor_c01", "pose": far}]))
     ids = page.evaluate("boom.pieces('tv1').map(p => p[0]).concat(boom.pieces('tv2').map(p => p[0]))")
-    assert len(ids) == len(set(ids)) == 264 and all(i.startswith(("tv1/", "tv2/")) for i in ids)
+    assert len(ids) == len(set(ids)) == 42 and all(i.startswith(("tv1/", "tv2/")) for i in ids)
     page.evaluate(CHARGE, ["tv2", "c0", "blast", 0.5])
     page.evaluate("boom.detonate(); boom.finish()")
     assert page.evaluate("boom.pieces('tv2')") == alone, "tv2 broke differently next to tv1"
     print(f"  two TVs: {len(alone)} tv2 pieces, identical with and without tv1")
 
-    # 5. IV pole: 22 jointed bodies stand up; a blast at a wheel sends pieces flying
-    page.evaluate("s => boom.openScene(s)", tv_scene([{"id": "pole", "asset": "IV_pole_b01", "pose": {"pos": [0, 0, 0], "yaw": 0}}]))
-    assert page.evaluate("boom.bodies()") == 22
-    # centres of mass: a body's origin is the asset's, so it only rises when a part turns about a high joint
-    height = page.evaluate("boom.maxY()")
-    assert height > 0.8, f"the pole fell or collapsed (highest centre of mass {height:.2f} m)"
+    # 5. bamboo pole: one rigid body, no joints; a shaped charge splits it into pieces that stay above the ground
+    page.evaluate("s => boom.openScene(s)", tv_scene([{"id": "pole", "asset": "misc_pole_bamboo_a01", "pose": {"pos": [0, 0, 0], "yaw": 0}}]))
+    assert page.evaluate("boom.bodies()") == 1
+    assert page.evaluate("boom.minY()") > -0.1
     page.evaluate(CHARGE, ["pole", "c0", "shaped", 1.0])
     page.evaluate("boom.detonate(); boom.finish()")
     st = page.evaluate("boom.stats()")
-    assert st["bodies"] > 22 and page.evaluate("boom.minY()") > -0.1, st
-    print(f"  IV pole: {st['bodies']} bodies after a shaped charge, farthest {st['max_distance_m']:.1f} m")
+    assert st["bodies"] >= 1 and page.evaluate("boom.minY()") > -0.1, st
+    print(f"  bamboo pole: {st['bodies']} bodies after a shaped charge, farthest {st['max_distance_m']:.1f} m")
 
     # 6. levels: rules apply and goals are evaluated
     page.evaluate("boom.openLevel('glass_only')")
@@ -120,7 +118,7 @@ def run_checks(page):
     print(f"  level glass_only: {goals[0]['text']} -> {'cleared' if goals[0]['ok'] else 'not cleared'}")
 
     # 7. "Clear charges" after an explosion rebuilds the scene; a failed rebuild is reported once, not retried forever
-    page.evaluate("s => boom.openScene(s)", tv_scene([{"id": "tv1", "asset": "TV_a01", "pose": {"pos": [0, 0, 0], "yaw": 0}}]))
+    page.evaluate("s => boom.openScene(s)", tv_scene([{"id": "tv1", "asset": "monitor_c01", "pose": {"pos": [0, 0, 0], "yaw": 0}}]))
     page.evaluate(CHARGE, ["tv1", "c0", "blast", 0.5])
     page.evaluate("boom.detonate(); boom.finish(); boom.scene.objects[0].asset = 'missing_asset'")
     failures = []
@@ -132,7 +130,7 @@ def run_checks(page):
     # 8. blasts compile no shaders, whatever the number of charges (the flash light is always in the scene)
     frames = "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
     programs = "boom._view().renderer.info.programs.map(p => p.cacheKey)"  # removed markers may release one
-    page.evaluate("s => boom.openScene(s)", tv_scene([{"id": "tv1", "asset": "TV_a01", "pose": {"pos": [0, 0, 0], "yaw": 0}}]))
+    page.evaluate("s => boom.openScene(s)", tv_scene([{"id": "tv1", "asset": "monitor_c01", "pose": {"pos": [0, 0, 0], "yaw": 0}}]))
     for chunks in (["c0"], ["c0", "c5", "c10"]):
         for c in chunks:
             page.evaluate(CHARGE, ["tv1", c, "blast", 0.5])

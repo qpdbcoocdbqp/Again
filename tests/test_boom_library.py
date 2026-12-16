@@ -1,5 +1,5 @@
 """Checks for the game's asset library (job manager + HTTP routes); no network: download/prepare are fakes.
-Needs data/TV_a01 downloaded and data/catalog.db synced. Run: python -m tests.test_boom_library (also pytest-compatible)."""
+Needs data/monitor_c01 downloaded and data/catalog.db synced. Run: python -m tests.test_boom_library (also pytest-compatible)."""
 import json
 import threading
 import time
@@ -115,7 +115,7 @@ def test_catalog_not_synced():
 
     def run(db):
         assert library.catalog_page("tv") == unsynced and not db.exists()  # looking must not create the file
-        assert library.in_catalog("TV_a01") is False and not db.exists()
+        assert library.in_catalog("monitor_c01") is False and not db.exists()
         sqlite3.connect(db).close()  # empty file, no table
         assert library.catalog_page() == unsynced and library.in_catalog("x") is False
         library.catalog.connect().close()  # table exists, no rows
@@ -200,17 +200,17 @@ def request(base, path, body=None, headers=None, method=None, raw=None):
 
 def test_http_routes():
     fakes = Fakes()
-    fakes.disk.add("TV_a01")  # pretend TV_a01 is on disk for the job; the routes below use the real data/
+    fakes.disk.add("monitor_c01")  # pretend monitor_c01 is on disk for the job; the routes below use the real data/
     original_asset, original_jobs = library.asset_available, serve.jobs
     serve.jobs = library.Library(download=fakes.download, prepare=fakes.prepare, build_lock=serve._build_lock)
     server = ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
     try:
-        code, body = request(base, "/catalog.json?q=tv_a&limit=5")
+        code, body = request(base, "/catalog.json?q=monitor_c&limit=5")
         cat = json.loads(body)
         assert code == 200 and cat["synced"] and cat["total"] >= 1, cat
-        tv = next(r for r in cat["rows"] if r["name"] == "TV_a01")
+        tv = next(r for r in cat["rows"] if r["name"] == "monitor_c01")
         assert tv["downloaded"] and tv["download_bytes"] > 0 and tv["has_thumbnail"]
         assert len(json.loads(request(base, "/catalog.json?limit=99999")[1])["rows"]) == library.MAX_LIMIT
         assert json.loads(request(base, "/catalog.json?limit=2&offset=2")[1])["rows"][0]["name"] != \
@@ -218,7 +218,7 @@ def test_http_routes():
         assert request(base, "/catalog.json?limit=abc&offset=-3")[0] == 200
 
         # thumbnails: downloaded -> PNG, not downloaded / traversal -> 404
-        code, png = request(base, "/thumb/TV_a01")
+        code, png = request(base, "/thumb/monitor_c01")
         assert code == 200 and png[:4] == b"\x89PNG"
         absent = next(r["name"] for r in json.loads(request(base, "/catalog.json?limit=200")[1])["rows"] if not r["downloaded"])
         assert request(base, f"/thumb/{absent}")[0] == 404  # in the catalog but not downloaded
@@ -232,15 +232,15 @@ def test_http_routes():
         assert request(base, "/download", {})[0] == 404
         assert request(base, "/download", raw=b"not json")[0] == 400
         assert request(base, "/download", raw=b"[1]")[0] == 400
-        assert request(base, "/download", raw=b'{"name":"TV_a01"}', headers={"Content-Type": "text/plain"})[0] == 415
-        assert request(base, "/download", raw=b'{"name":"TV_a01"}', headers={"Content-Type": "application/x-www-form-urlencoded"})[0] == 415
-        assert request(base, "/download", {"name": "TV_a01"}, headers={"Origin": "http://evil.example"})[0] == 403
-        assert request(base, "/download", {"name": "TV_a01"}, headers={"Origin": "null"})[0] == 403
+        assert request(base, "/download", raw=b'{"name":"monitor_c01"}', headers={"Content-Type": "text/plain"})[0] == 415
+        assert request(base, "/download", raw=b'{"name":"monitor_c01"}', headers={"Content-Type": "application/x-www-form-urlencoded"})[0] == 415
+        assert request(base, "/download", {"name": "monitor_c01"}, headers={"Origin": "http://evil.example"})[0] == 403
+        assert request(base, "/download", {"name": "monitor_c01"}, headers={"Origin": "null"})[0] == 403
         assert request(base, "/catalog/sync", {}, headers={"Origin": "http://evil.example"})[0] == 403
         # DNS rebinding: Origin equals Host, but the Host is not a loopback name
-        assert request(base, "/download", {"name": "TV_a01"},
+        assert request(base, "/download", {"name": "monitor_c01"},
                        headers={"Host": "evil.example", "Origin": "http://evil.example"})[0] == 403
-        assert request(base, "/download", {"name": "TV_a01"}, headers={"Host": "evil.example"})[0] == 403
+        assert request(base, "/download", {"name": "monitor_c01"}, headers={"Host": "evil.example"})[0] == 403
         try:  # the server answers without reading the body, so the client may see a reset instead of the 413
             assert request(base, "/download", raw=b"x" * 10000)[0] == 413
         except ConnectionError:
@@ -250,13 +250,13 @@ def test_http_routes():
 
         # accepted: same-origin Origin, JSON content type with charset
         library.asset_available = lambda n: n in fakes.disk
-        code, body = request(base, "/download", raw=b'{"name":"TV_a01"}', headers={
+        code, body = request(base, "/download", raw=b'{"name":"monitor_c01"}', headers={
             "Origin": f"http://127.0.0.1:{server.server_port}", "Content-Type": "application/json; charset=utf-8"})
         job = json.loads(body)["job"]
-        assert code == 200 and job["name"] == "TV_a01"
+        assert code == 200 and job["name"] == "monitor_c01"
         serve.jobs.wait(job["id"])
         state = json.loads(request(base, f"/jobs/{job['id']}")[1])
-        assert state["state"] == "done" and fakes.calls == [("download", "TV_a01"), ("prepare", "TV_a01")], (state, fakes.calls)
+        assert state["state"] == "done" and fakes.calls == [("download", "monitor_c01"), ("prepare", "monitor_c01")], (state, fakes.calls)
         assert request(base, "/jobs/9999")[0] == 404
 
         # sync job through the route (fake sync, so data/catalog.db is untouched)
