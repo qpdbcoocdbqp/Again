@@ -63,3 +63,10 @@ kbd { font-size: 10px; opacity: 0.7; margin-left: 4px; }
 
 /* inside the banner's last line: dark backing keeps the CC BY credit legible whatever is behind */
 footer { flex: none; text-align: right; font-size: 11px; line-height: 1.2; color: #b8bcc6; }
+
+/* status line and F1 help (keys.js) */
+#hud {
+  position: absolute; left: 8px; top: 6px; max-width: min(900px, calc(100% - 16px)); padding: 3px 8px; border-radius: 4px;
+  background: rgba(22, 24, 28, 0.55); color: #dfe3ea; font-size: 12px; white-space: pre-wrap; pointer-events: none; z-index: 5;
+}
+#hud.help { background: rgba(22, 24, 28, 0.82); }

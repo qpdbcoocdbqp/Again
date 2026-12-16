@@ -2,6 +2,7 @@
 .venv/
 *.pyc
 uv.lock
+*.egg-info
 
 # Downloaded assets, previews and catalog (re-creatable)
 data/

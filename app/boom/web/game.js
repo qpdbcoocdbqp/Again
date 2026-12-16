@@ -9,6 +9,7 @@ import { install as installCharges } from "./charges.js";
 import { install as installLibrary } from "./library.js";
 import { install as installMove } from "./move.js";
 import { install as installObjects } from "./objects.js";
+import { install as installKeys } from "./keys.js";
 
 const SANDBOX = { max_charges: 8, max_yield: 2 };
 const DEFAULT_ASSET = "monitor_c01";
@@ -68,7 +69,7 @@ const settled = new Map();  // key -> {snap, data: asset name -> the asset data 
 const settleStats = { hits: 0, misses: 0 };
 
 function makeSim(scene) {
-  const key = JSON.stringify([scene.objects, roomOf(scene)]), hit = settled.get(key);
+  const key = JSON.stringify([scene.objects, roomOf(scene), scene.skip_covered !== false]), hit = settled.get(key);
   settled.delete(key);  // re-added below as the most recent entry (dropped if restoring it throws)
   if (hit && scene.objects.every((o) => hit.data[o.asset] === G.data[o.asset])) {
     const sim = new Sim(RAPIER, scene, G.data, hit.snap);
@@ -352,6 +353,7 @@ function loop(now) {
     while (G.acc >= DT && n < 12 && G.sim.phase === "live" && (n === 0 || performance.now() - t0 < STEP_BUDGET_MS)) {
       G.sim.tick(); G.acc -= DT; n++;
     }
+    if (n) G.stepMs = (performance.now() - t0) / n;
     if (G.acc >= DT) G.acc = 0;  // the machine cannot keep up: slow down rather than spiral
     view.updateFromSim();
     if (++G.frameCount % 20 === 0) {  // keep the debris inside the shadow map
@@ -382,14 +384,14 @@ async function main() {
   ui.ctype.innerHTML = CHARGE_TYPES.map((t) => `<option>${t}</option>`).join("");
   showYield();
   bindUi();
-  for (const install of [installCharges, installMove, installObjects, installLibrary]) install(ctx);
+  for (const install of [installCharges, installMove, installObjects, installLibrary, installKeys]) install(ctx);
   requestAnimationFrame(loop);
   await openSandbox(ui.asset.value);
 }
 
 /** What the feature modules may use (game-plan.md section 12.2). */
 const ctx = {
-  G, view, ui, RAPIER, rules, message, setMode, run, build, reset, openSandbox, openLevel, placeCharge, removeChargeAt, refreshAssets,
+  G, view, ui, RAPIER, rules, message, setMode, run, build, reset, detonate, again, newSeed, clearCharges, openSandbox, openLevel, placeCharge, removeChargeAt, refreshAssets,
   on(event, fn) { listeners[event].push(fn); },
   /** fn(pointerEvent) -> true if it handled a left click on the canvas (then no charge is placed). */
   onCanvasClick(fn) { clickHandlers.push(fn); },
