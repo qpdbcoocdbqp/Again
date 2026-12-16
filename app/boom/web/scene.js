@@ -3,7 +3,7 @@
 //
 // {
 //   seed: 42,
-//   objects: [{id: "tv1", asset: "TV_a01", pose: {pos: [x, y, z], yaw: degrees, rot?: [x, y, z, w]}}],
+//   objects: [{id: "tv1", asset: "monitor_c01", pose: {pos: [x, y, z], yaw: degrees, rot?: [x, y, z, w]}}],
 //   charges: [{object: "tv1", chunk: "c12", point: [x, y, z], normal: [x, y, z], type: "blast", yield: 1.0}]
 // }
 // Optional charge.inside: true = the point is inside the object (normal = reversed view ray).

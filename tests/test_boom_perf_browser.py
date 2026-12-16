@@ -2,9 +2,9 @@
 Launches the system Microsoft Edge with hardware WebGL (ANGLE/D3D11) once per available GPU (NVIDIA via
 --force_high_performance_gpu, the integrated one via --force_low_power_gpu), confirms the renderer with
 WEBGL_debug_renderer_info, and measures with requestAnimationFrame timestamps:
-  a  TV_a01 aiming (idle render)            c  3 x TV_a01 + IV_pole_b01, 12 strong charges (~300 bodies), live
-  b  TV_a01 live explosion (yield 0.5)      d  replay of the run from c
-Needs data/TV_a01 and data/IV_pole_b01 and `playwright`; skipped when playwright or a hardware GPU is missing.
+  a  monitor_c01 aiming (idle render)            c  3 x monitor_c01 + misc_pole_bamboo_a01, 10 strong charges (~270 bodies), live
+  b  monitor_c01 live explosion (yield 0.5)      d  replay of the run from c
+Needs data/monitor_c01 and data/misc_pole_bamboo_a01 and `playwright`; skipped when playwright or a hardware GPU is missing.
 Run: python -m tests.test_boom_perf_browser  (also pytest-compatible). Own server on port 7887.
 BOOM_PERF_FULL=0 skips the 1920x1080 runs on the integrated GPU. Takes a few minutes: every scenario runs twice (plain
 for fps and ms/step; once more with gl.finish() after each render so ms/render includes the GPU)."""
@@ -106,9 +106,9 @@ def summarize(raw, sync_raw):
 
 
 def scene_c():
-    """Three TVs and an IV pole with 12 strong charges: the blast breaks up to the 300-body budget."""
-    objs = [{"id": f"tv{i}", "asset": "TV_a01", "pose": {"pos": [2.2 * (i - 1), 0, 0], "yaw": 30 * i}} for i in range(3)]
-    objs.append({"id": "pole", "asset": "IV_pole_b01", "pose": {"pos": [0, 0, -2.5], "yaw": 0}})
+    """Three monitors and a bamboo pole with 10 strong charges: the blast breaks up to the 300-body budget."""
+    objs = [{"id": f"tv{i}", "asset": "monitor_c01", "pose": {"pos": [2.2 * (i - 1), 0, 0], "yaw": 30 * i}} for i in range(3)]
+    objs.append({"id": "pole", "asset": "misc_pole_bamboo_a01", "pose": {"pos": [0, 0, -2.5], "yaw": 0}})
     return objs
 
 
@@ -134,13 +134,15 @@ def run_scenarios(page, url, label):
     def open_scene(objs, charges=()):
         page.evaluate("s => boom.openScene(s)", {"seed": 42, "charges": list(charges), "objects": objs})
 
-    tv = [{"id": "obj1", "asset": "TV_a01", "pose": {"pos": [0, 0, 0], "yaw": 0}}]
+    tv = [{"id": "obj1", "asset": "monitor_c01", "pose": {"pos": [0, 0, 0], "yaw": 0}}]
     both("a aim TV", lambda: open_scene(tv), seconds=3)
     tv_charge = [page.evaluate(CHARGE, ["obj1", "c0", "blast", 0.5])]  # asset-local points: valid in any fresh scene
     both("b live TV", lambda: open_scene(tv, tv_charge), seconds=30, until="boom.mode === 'done'", start="boom.detonate()")
     objs = scene_c()
     open_scene(objs)
-    charges = [page.evaluate(CHARGE, [o["id"], c, "blast", 2.0]) for o in objs for c in ("c0", "c5", "c10")]
+    # the bamboo pole is a single chunk (c0); the monitors have 21 (c0..c20)
+    charges = [page.evaluate(CHARGE, [o["id"], c, "blast", 2.0]) for o in objs
+               for c in (("c0",) if o["asset"] == "misc_pole_bamboo_a01" else ("c0", "c5", "c10"))]
     both("c live ~300", lambda: open_scene(objs, charges), seconds=40, until="boom.mode === 'done'", start="boom.detonate()")
     peak = rows["c live ~300"]["bodies"]
 

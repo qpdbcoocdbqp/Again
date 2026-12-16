@@ -11,7 +11,7 @@ import { install as installMove } from "./move.js";
 import { install as installObjects } from "./objects.js";
 
 const SANDBOX = { max_charges: 8, max_yield: 2 };
-const DEFAULT_ASSET = "TV_a01";
+const DEFAULT_ASSET = "monitor_c01";
 const $ = (id) => document.getElementById(id);
 const ui = Object.fromEntries(["asset", "level", "ctype", "yield", "yield-out", "seed", "detonate", "again", "newseed",
   "reset", "clear", "speed", "timeline", "play", "stats", "goal", "msg", "hint", "charges"].map((id) => [id, $(id)]));

@@ -373,7 +373,7 @@ mod tests {
         assert!(all > 100);
         assert!(in_catalog(&db, &first[0].name) && !in_catalog(&db, "no_such_asset_zz"));
         assert!(query(&data.join("nope.db"), "", 1, 0).unwrap().is_none());
-        assert_eq!(local_state(&data, "TV_a01"), Local::Ready);
+        assert_eq!(local_state(&data, "monitor_c01"), Local::Ready);
         assert_eq!(local_state(&data, "_vendor"), Local::Absent);
         assert_eq!(local_state(&data, "../data"), Local::Absent);
         assert!(delete_asset(&data, "_vendor").is_err());

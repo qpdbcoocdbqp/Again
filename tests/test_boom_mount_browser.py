@@ -1,4 +1,4 @@
-"""Stacking and hanging objects (Move tool). Needs data/TV_a01 and `playwright`; skipped otherwise.
+"""Stacking and hanging objects (Move tool). Needs data/monitor_c01 and `playwright`; skipped otherwise.
 Run: python -m tests.test_boom_mount_browser  (also pytest-compatible). Own server on port 7890."""
 import math
 
@@ -6,8 +6,15 @@ from tests.test_boom_browser import CHARGE, with_page
 
 PORT = 7890
 SCENE = {"seed": 42, "charges": [], "objects": [
-    {"id": "tv1", "asset": "TV_a01", "pose": {"pos": [0, 0, 0], "yaw": 0}},
-    {"id": "tv2", "asset": "TV_a01", "pose": {"pos": [2, 0, 0], "yaw": 0}}]}
+    {"id": "tv1", "asset": "monitor_c01", "pose": {"pos": [0, 0, 0], "yaw": 0}},
+    {"id": "tv2", "asset": "monitor_c01", "pose": {"pos": [2, 0, 0], "yaw": 0}}]}
+
+
+# the monitor stands 0.39 m tall on a 0.08 m foot and would topple off a stack: stacks use a flat pad stack (6 cm thick)
+PAD = "consumable_absorbent_pad_stack_a01"
+STACK = {"seed": 42, "charges": [], "objects": [
+    {"id": "tv1", "asset": PAD, "pose": {"pos": [0, 0, 0], "yaw": 0}},
+    {"id": "tv2", "asset": PAD, "pose": {"pos": [2, 0, 0], "yaw": 0}}]}
 
 
 def apply(page, js):
@@ -24,27 +31,27 @@ def run_checks(page, url):
     page.wait_for_function("window.boom && window.boom.mode === 'aim'", timeout=120000)
 
     # stack: putting tv2 down on tv1 leaves it resting on top (not falling through), and tv1 stays put
-    assert page.evaluate("s => boom.openScene(s)", SCENE)
+    assert page.evaluate("s => boom.openScene(s)", STACK)
     base = box(page, "tv1")
     c = base["center"]
     from_ = box(page, "tv2")["center"]
     apply(page, f"boom.moveBy('tv2', {c[0] - from_[0]}, {c[2] - from_[2]})")
     top, now = box(page, "tv2"), box(page, "tv1")
-    assert top["center"][1] > now["center"][1] + 0.05 and top["min"][1] > 0.05, (now, top)
+    assert top["center"][1] > now["center"][1] + 0.02 and top["min"][1] > 0.02, (now, top)
     # Turn recomputes the height from what is under the object, so it stays on the stack
     apply(page, "boom.turn('tv2')")
-    assert box(page, "tv2")["min"][1] > 0.05
+    assert box(page, "tv2")["min"][1] > 0.02
     # a third TV dropped on the two-high stack goes on top of both, not inside the upper one
-    third = {"id": "tv3", "asset": "TV_a01", "pose": {"pos": [-2.5, 0, 0], "yaw": 0}}
-    assert page.evaluate("s => boom.openScene(s)", dict(SCENE, objects=SCENE["objects"] + [third]))
+    third = {"id": "tv3", "asset": PAD, "pose": {"pos": [-2.5, 0, 0], "yaw": 0}}
+    assert page.evaluate("s => boom.openScene(s)", dict(STACK, objects=STACK["objects"] + [third]))
     for obj in ("tv2", "tv3"):
         a, b = box(page, "tv1")["center"], box(page, obj)["center"]
         apply(page, f"boom.moveBy('{obj}', {a[0] - b[0]}, {a[2] - b[2]})")
     tops = [box(page, o)["center"] for o in ("tv1", "tv2", "tv3")]
-    assert tops[0][1] + 0.05 < tops[1][1] < tops[2][1] - 0.05 and abs(tops[2][0] - tops[0][0]) < 0.3, tops
+    assert tops[0][1] + 0.02 < tops[1][1] < tops[2][1] - 0.02 and abs(tops[2][0] - tops[0][0]) < 0.3, tops
     # Floor takes the top one down to free floor without disturbing the stack
     apply(page, "boom.mount('tv3', 'floor')")
-    assert box(page, "tv3")["min"][1] < 0.02 and box(page, "tv2")["min"][1] > 0.05
+    assert box(page, "tv3")["min"][1] < 0.02 and box(page, "tv2")["min"][1] > 0.02
     assert abs(box(page, "tv1")["center"][0] - tops[0][0]) < 0.05
     print(f"  stack: tv2 rested {top['min'][1]:.2f} m up on tv1; three high, then Floor takes the top one down")
 
@@ -58,7 +65,7 @@ def run_checks(page, url):
 
     # on every wall the TV's screen (its local +x) faces into the room
     for x, z in ((3, 0), (-3, 0), (0, 3), (0, -3)):
-        tv = {"id": "tv1", "asset": "TV_a01", "pose": {"pos": [x, 0, z], "yaw": 0}}
+        tv = {"id": "tv1", "asset": "monitor_c01", "pose": {"pos": [x, 0, z], "yaw": 0}}
         assert page.evaluate("s => boom.openScene(s)", {"seed": 42, "charges": [], "objects": [tv]})
         apply(page, "boom.mount('tv1', 'wall')")
         yaw = math.radians(page.evaluate("boom.scene.objects[0].pose.yaw"))
@@ -116,7 +123,7 @@ def check_moves(page):
     assert box(page, "tv1")["max"][0] > 5.9, box(page, "tv1")
 
     # what lies on an object goes along when it is moved or turned
-    assert page.evaluate("s => boom.openScene(s)", SCENE)
+    assert page.evaluate("s => boom.openScene(s)", STACK)
     a, b = box(page, "tv1")["center"], box(page, "tv2")["center"]
     apply(page, f"boom.moveBy('tv2', {a[0] - b[0]}, {a[2] - b[2]})")
     for act in ("boom.moveBy('tv1', -2, 1)", "boom.turn('tv1')"):
@@ -149,8 +156,8 @@ def check_moves(page):
 
     # what lies on an object is not carried into another object: it stays behind and drops
     # (a TV hung low on the x+ wall: tv1 fits under it, tv2 lying on tv1 does not)
-    hung = {"id": "tv3", "asset": "TV_a01", "pose": {"pos": [4, 0, 0], "yaw": 0}}
-    assert page.evaluate("s => boom.openScene(s)", dict(SCENE, objects=SCENE["objects"] + [hung]))
+    hung = {"id": "tv3", "asset": "monitor_c01", "pose": {"pos": [4, 0, 0], "yaw": 0}}
+    assert page.evaluate("s => boom.openScene(s)", dict(STACK, objects=STACK["objects"] + [hung]))
     apply(page, "boom.mount('tv3', 'wall')")
     h = box(page, "tv3")
     apply(page, f"boom.moveTo('tv3', [6, {box(page, 'tv1')['max'][1] + 0.05 + (h['max'][1] - h['min'][1]) / 2}, 0])")

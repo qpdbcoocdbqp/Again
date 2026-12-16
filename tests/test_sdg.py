@@ -1,11 +1,11 @@
-"""Checks for the SDG preview (need data/TV_a01 downloaded). Run: python -m tests.test_sdg  (also pytest-compatible)."""
+"""Checks for the SDG preview (need data/monitor_c01 downloaded). Run: python -m tests.test_sdg  (also pytest-compatible)."""
 import copy
 
 from app import recipe as rc
 from app.asset import find_screen, load_parts, size_of
 from app.sampler import randomize
 
-ASSET = "TV_a01"
+ASSET = "monitor_c01"
 PARTS = load_parts(ASSET)
 NAMES = [p.name for p in PARTS]
 SCREEN = find_screen(PARTS)
@@ -13,15 +13,15 @@ DEFAULTS = rc.default_recipe(ASSET, [(p.name, p.material) for p in PARTS], PARTS
 
 
 def test_parts_match_usd_subsets():
-    assert len(PARTS) == 10
-    assert sum(p.faces for p in PARTS) == 72160
-    assert sum(len(p.triangles) for p in PARTS) == 136861  # same as the whole mesh in src.simready.load_meshes
+    assert len(PARTS) == 12
+    assert sum(p.faces for p in PARTS) == 25688
+    assert sum(len(p.triangles) for p in PARTS) == 51057  # same as the whole mesh in src.simready.load_meshes
     size = size_of(PARTS)
-    assert abs(size[0] - 0.1062) < 1e-3 and abs(size[1] - 1.272) < 1e-3 and abs(size[2] - 0.7549) < 1e-3
+    assert abs(size[0] - 0.0763) < 1e-3 and abs(size[1] - 0.1833) < 1e-3 and abs(size[2] - 0.3864) < 1e-3
 
 
 def test_screen_is_the_thin_full_face_part():
-    assert PARTS[SCREEN].name == "m_opaque__plastic__glossy_black_a01"
+    assert PARTS[SCREEN].name == "screen_01_mesh_00"
 
 
 def test_default_recipe_is_valid():
