@@ -125,3 +125,21 @@ d = download_asset("appliance_dishwasher_a01")   # textures are fetched only wit
 meshes = load_meshes(root_usd(d))                # [{"name", "vertices"(N,3) in meters, "faces"(M,3)}]
 plot_asset(d, meshes)
 ```
+
+## Blender
+
+```bash
+uv pip install --python C:\Users\qpdbc\.venv\Scripts\python.exe bpy      # once; not a project dependency
+python -m app.boom.blender monitor_c01                                  # import boom/pieces.glb, check it, save boom/pieces.blend
+python -m app.boom.blender monitor_c01 --export out.glb                 # re-export through Blender and verify names / bounds
+python -m app.boom.blender --all
+```
+
+Each chunk is one Blender object named like `physics.json`'s `node`; the check compares names, triangle counts and
+bounds with `physics.json`. `bpy` and `usd-core` (`pxr`) cannot be imported in one process, so the module never imports `app.boom.prepare`.
+
+## Game keys (web)
+
+Space detonate / replay, R again, N new seed, Backspace reset, C / M tools, I surface / inside, T blast / shaped,
+[ ] yield (Shift: bigger steps), Ctrl+Z undo (charge or move), Del clear charges / remove object, Esc deselect,
+K inner colliders on / off, L library, F1 help and debug numbers.

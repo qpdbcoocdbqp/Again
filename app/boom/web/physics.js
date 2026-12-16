@@ -24,8 +24,13 @@ const SETTLE_JOINT_DAMPING = 3;
 const REST_SPEED = 0.05, REST_SPIN = 0.5, REST_STEPS = 30;  // m/s, rad/s, steps
 export const MAX_BODIES = 300;          // debris budget for the whole scene
 export const MAX_LIVE_STEPS = 12 * 120; // the explosion is over after 12 s even if something still moves
-const QUIET_ENERGY = 1e-3;              // the explosion is over when the kinetic energy (linear + spin) of all bodies
-const QUIET_STEPS = 60;                 // stays below this fraction of its peak for this many steps
+const LIVE_REST_SPEED = 0.1;            // m/s, the explosion: Unity's default sleep threshold (0.5 v^2 = 0.005 J/kg)
+const QUIET_STEPS = 60;                 // steps: settling (total energy tiny) and the explosion (every body at rest) are over after this long
+// The explosion is over when every dynamic body is at rest for QUIET_STEPS steps: asleep (Rapier's per-body rule, as in
+// Unity, PhysX, Roblox ...) or slower than LIVE_REST_SPEED. Judged per body, whatever its mass; the total energy is no test:
+// light pieces in flight carry too little of it next to a heavy body or a big blast. The speed alone (not the spin) is
+// the second test because 20 g shards lying flat on the floor keep spinning in place for ever (solver jitter) and
+// that would keep their whole contact group awake until the time limit. The step window covers the top of a toss.
 const K_BLAST = 20;                     // impulse scale: J = K * yield * projected area / (r^2 + R0^2)
 const R0 = 0.1;                         // m, softens the 1/r^2 peak at the charge
 const V_MAX = 20;                       // m/s, cap on the speed a blast can give a piece (keeps debris in view)
@@ -118,11 +123,11 @@ export class Sim {
     this.joints = [];           // {joint, a, b, name}
     this.objects = new Map();   // object id -> {origin, asset}
     this.rng = streams(scene);
+    this.quiet = 0;
     this.phase = "settle";      // settle -> aim -> live -> done
     this.frames = [];           // after detonation: Float32Array per step, 7 floats (pos, quat) per body in `order`
     this.order = [];
     this.peakKE = 0;
-    this.quiet = 0;
     this.events = new R.EventQueue(true);  // Rapier only runs the hooks when step() also gets an event queue
     this.hooks = {
       filterContactPair: (c1, c2) => this.filterPair(c1, c2),
@@ -301,7 +306,7 @@ export class Sim {
       for (const node of b.chunks) {
         const piece = this.chunkPiece(o.id, A, node);
         this.attach(piece, w, A.physics.bodies.length > 1);
-        if (A.covered(node)) piece.collider.setCollisionGroups(NO_CONTACTS);  // inside the body: see coveredHulls
+        if (this.scene.skip_covered !== false && A.covered(node)) piece.collider.setCollisionGroups(NO_CONTACTS);  // inside the body: see coveredHulls (scene.skip_covered = false: every collider takes part)
       }
       w.mass0 = w.pieces.reduce((s, p) => s + p.mass, 0);
       return w;
@@ -379,8 +384,8 @@ export class Sim {
     this.keepInRoom();
     if (this.phase === "live") {
       for (const w of this.order) this.limitSpeed(w.rb);
-      const ke = this.record();
-      this.quiet = ke < Math.max(QUIET_ENERGY * this.peakKE, 0.01) ? this.quiet + 1 : 0;
+      this.record();
+      this.quiet = this.order.every((w) => w.rb.isSleeping() || w.rb.isFixed() || len(arr(w.rb.linvel())) < LIVE_REST_SPEED) ? this.quiet + 1 : 0;
       if (this.frames.length > MAX_LIVE_STEPS || this.quiet >= QUIET_STEPS) this.phase = "done";
     }
   }
