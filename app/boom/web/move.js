@@ -83,7 +83,7 @@ export function install(ctx) {
     outline = new THREE.Box3Helper(b, 0x2f6fed);
     view.scene.add(outline);
   }
-  function setTool(tool) { G.tool = tool; refresh(); }
+  function setTool(tool) { G.tool = tool; refresh(); ctx.toolChanged(); }
   for (const b of toolBtns) b.onclick = () => setTool(b.dataset.tool);
   slot.querySelector('[data-act="flip"]').onclick = () => flip();
   slot.querySelector('[data-act="turn"]').onclick = () => turn();
