@@ -11,7 +11,7 @@ import { install as installMove } from "./move.js";
 import { install as installObjects } from "./objects.js";
 import { install as installKeys } from "./keys.js";
 
-const SANDBOX = { max_charges: 8, max_yield: 2 };
+const SANDBOX = { max_charges: 8, max_yield: 2, seed: 42 };
 const DEFAULT_ASSET = "monitor_c01";
 const $ = (id) => document.getElementById(id);
 const ui = Object.fromEntries(["asset", "level", "ctype", "yield", "yield-out", "seed", "detonate", "again", "newseed",
@@ -25,7 +25,7 @@ const view = new View($("stage"));
 const rules = () => G.level || SANDBOX;
 
 // Hooks for the feature modules (charges.js, move.js, library.js); see game-plan.md section 12.2.
-const listeners = { mode: [], charges: [], built: [] };
+const listeners = { mode: [], charges: [], built: [], tool: [] };
 const clickHandlers = [];
 function emit(event, ...args) {
   for (const fn of listeners[event]) {
@@ -51,13 +51,20 @@ function setMode(mode) {
   ui.level.disabled = busy;
   ui.timeline.disabled = ui.play.disabled = mode !== "done";
   ui.charges.textContent = G.scene ? `${G.scene.charges.length} / ${rules().max_charges}` : "";
+  showHint();
+  emit("mode", mode);
+}
+
+/** The bottom hint follows the mode and, while aiming, the active tool (C charges, M move). */
+function showHint() {
   ui.hint.textContent = {
     loading: "Loading…",
-    aim: "Click an object to place a charge; click a charge to remove it. Drag to orbit, scroll to zoom.",
+    aim: G.tool === "move"
+      ? "Move tool: click an object to select it, drag to slide it (onto another object = stack), Shift+drag turns it. Press C for charges."
+      : "Click an object to place a charge; click a charge to remove it. Drag to orbit, scroll to zoom.",
     live: "Boom.",
     done: "Drag the timeline or press Play to watch again. Again = same seed, New seed = a different break.",
-  }[mode];
-  emit("mode", mode);
+  }[G.mode];
 }
 
 // ---------------------------------------------------------------- scene lifecycle
@@ -301,7 +308,7 @@ function bindUi() {
   ui.asset.onchange = () => openSandbox(ui.asset.value);
   ui.level.onchange = () => {
     const lv = G.levels.find((l) => l.id === ui.level.value);
-    if (lv) openLevel(lv); else { ui.yield.max = SANDBOX.max_yield; openSandbox(ui.asset.value); }
+    if (lv) openLevel(lv); else { ui.yield.max = SANDBOX.max_yield; ui.seed.value = SANDBOX.seed; openSandbox(ui.asset.value); }
   };
   ui.yield.oninput = showYield;
   ui.seed.onchange = () => { if (G.mode === "aim") reset(); };
@@ -393,6 +400,8 @@ async function main() {
 const ctx = {
   G, view, ui, RAPIER, rules, message, setMode, run, build, reset, detonate, again, newSeed, clearCharges, openSandbox, openLevel, placeCharge, removeChargeAt, refreshAssets,
   on(event, fn) { listeners[event].push(fn); },
+  /** Tell the other modules that the active tool changed (C / M): they refresh their hints. */
+  toolChanged() { showHint(); emit("tool"); },
   /** fn(pointerEvent) -> true if it handled a left click on the canvas (then no charge is placed). */
   onCanvasClick(fn) { clickHandlers.push(fn); },
   expose(fns) { Object.assign(window.boom, fns); },

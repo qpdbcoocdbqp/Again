@@ -18,13 +18,16 @@ body:not([data-mode="aim"]) #stage canvas { cursor: grab; }
 #msg:empty { display: none; }
 #msg.error { color: #ff8a80; }
 #hint { color: #99a; margin: 0; }
-.sections { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: flex-start; }
+.sections { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: flex-start; }
 section { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.sec-scene { width: 150px; }
-.sec-move { width: 190px; }
+.sec-scene { width: 190px; }
+/* the select takes what is left of the row after its label: names like airSystem_compressor_a01 get cut with an ellipsis, not at 90 px */
+.sec-scene label { display: flex; gap: 6px; align-items: center; }
+.sec-scene select { flex: 1; min-width: 0; width: auto; text-overflow: ellipsis; }
+.sec-move { width: 180px; }
 .sec-charge { width: 225px; }
 .sec-fire { width: 175px; }
-.sec-replay { flex: 1 1 180px; min-width: 180px; }
+.sec-replay { flex: 1 1 170px; min-width: 170px; }
 .sec-results { max-height: 100px; overflow: auto; }
 h1 { margin: 0; font-size: 18px; letter-spacing: 0.04em; }
 .slot { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 0; }

@@ -1,5 +1,5 @@
 // Keyboard shortcuts and the F1 help / debug panel (the native version's key list: native/boom-app/src/main.rs `keys`, `hud`).
-//   Space detonate / replay   R again   N new seed   Backspace reset   T blast / shaped   [ ] yield   Del clear / remove
+//   Space detonate / replay   R again   N new seed   Backspace reset   T blast / shaped   [ ] yield   Del clear charges / remove object
 //   K inner colliders on / off   L library   F1 help   (C, M, I, Ctrl+Z, Esc: charges.js, move.js)
 import { CHARGE_TYPES } from "./scene.js";
 import { MAX_SETTLE_STEPS } from "./physics.js";
@@ -22,7 +22,8 @@ export function install(ctx) {
 
   function render() {
     const state = {
-      loading: "loading…", aim: "aiming: place charges, then Detonate", live: "exploding…",
+      loading: "loading…", live: "exploding…",
+      aim: G.tool === "move" ? "moving: drag objects, then Detonate (C: back to charges)" : "aiming: place charges, then Detonate",
       done: `done: Replay, Again, New seed or Reset${G.replay?.playing ? ` (replay ${G.replay.t.toFixed(2)} s)` : ""}`,
     }[G.mode];
     const name = G.level ? G.level.title : (G.scene?.objects.map((o) => o.asset).join(", ") || "empty room");
@@ -32,7 +33,7 @@ export function install(ctx) {
       text += "\n\nSpace detonate / replay    R again (same seed)    N new seed    Backspace reset to before the explosion\n" +
         "C charge tool    M move tool    L library    Del remove object (Move tool) / clear charges    K inner colliders on / off    F1 this help\n" +
         "Charge tool: click an object to place a charge, click a charge (or its list entry) to remove it, right click too.\n" +
-        "I surface / inside    T blast / shaped    [ ] yield (Shift: bigger steps)    Ctrl+Z undo    Del clear\n" +
+        "I surface / inside    T blast / shaped    [ ] yield (Shift: bigger steps)    Ctrl+Z undo    Del clear charges\n" +
         "Move tool: drag an object, Shift+drag turns / tips it, Esc or click the floor deselects, Ctrl+Z undoes a move.\n" +
         "Camera: left drag orbit, right drag pan, wheel zoom.\n\n" +
         `${gpu()}   ${fps.toFixed(0)} fps   ${G.sim?.bodies.size ?? 0} bodies   physics ${(G.stepMs ?? 0).toFixed(2)} ms/step   ` +
@@ -68,7 +69,7 @@ export function install(ctx) {
       case "F1": e.preventDefault(); toggleHelp(); break;
       case "KeyR": if (done || G.mode === "live") ctx.again(); break;
       case "KeyN": if ((aim || done) && G.scene?.charges.length) ctx.newSeed(); break;
-      case "Backspace": e.preventDefault(); if (aim || done) ctx.reset(); break;
+      case "Backspace": e.preventDefault(); if (aim || done || G.mode === "live") ctx.reset(); break;
       case "KeyT": ui.ctype.value = CHARGE_TYPES[(CHARGE_TYPES.indexOf(ui.ctype.value) + 1) % CHARGE_TYPES.length]; ui.ctype.dispatchEvent(new Event("change")); break;
       case "BracketLeft": stepYield(e.shiftKey ? -5 : -1); break;
       case "BracketRight": stepYield(e.shiftKey ? 5 : 1); break;
@@ -81,6 +82,7 @@ export function install(ctx) {
   ctx.on("built", () => { settleSteps = G.sim.steps; render(); });
   ctx.on("mode", render);
   ctx.on("charges", render);
+  ctx.on("tool", render);
   (function tick(now) {  // frame rate for the help panel
     frames++;
     if (now - t0 >= 500) { fps = (frames * 1000) / (now - t0); frames = 0; t0 = now; if (help) render(); }

@@ -131,7 +131,10 @@ export function install(ctx) {
   more.onclick = () => fetchRows(true);
   close.onclick = () => dialog.close();
   dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); });  // click on the backdrop
-  dialog.addEventListener("keydown", (e) => e.stopPropagation());  // typing in the search box must not trigger game keys
+  dialog.addEventListener("keydown", (e) => {
+    e.stopPropagation();  // typing in the search box must not trigger game keys
+    if (e.code === "Escape") { e.preventDefault(); dialog.close(); }  // a search box would only clear its text on the first Esc
+  });
   ctx.on("mode", () => { if (dialog.open) renderList(); });
   open.onclick = () => { dialog.showModal(); search.focus(); fetchRows(); renderStatus(); };
 
