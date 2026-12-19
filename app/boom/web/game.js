@@ -33,9 +33,13 @@ function emit(event, ...args) {
   }
 }
 
+const ERROR_MS = 6000;  // an error stays long enough to read, then goes: it must not hang around through unrelated actions
+let messageTimer;
 function message(text, kind = "info") {
+  clearTimeout(messageTimer);
   ui.msg.textContent = text || "";
   ui.msg.className = text ? kind : "";
+  if (text && kind === "error") messageTimer = setTimeout(() => { if (ui.msg.textContent === text) message(""); }, ERROR_MS);
 }
 
 function setMode(mode) {
@@ -374,6 +378,8 @@ function loop(now) {
     if (i >= G.sim.frames.length - 1) { i = G.sim.frames.length - 1; G.replay.playing = false; }
     showFrame(i);
   }
+  const playLabel = G.mode === "done" && G.replay.playing ? "\u275A\u275A" : "\u25B6";  // pause while playing, play otherwise
+  if (ui.play.textContent !== playLabel) ui.play.textContent = playLabel;
   view.render(dt);
   requestAnimationFrame(loop);
 }

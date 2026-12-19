@@ -29,6 +29,13 @@ section { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .sec-fire { width: 175px; }
 .sec-replay { flex: 1 1 170px; min-width: 170px; }
 .sec-results { max-height: 100px; overflow: auto; }
+/* small windows: the wider scene column would push Detonate below the fold, so keep the compact widths */
+@media (max-width: 899px) {
+  .sections { gap: 4px 12px; }
+  .sec-scene { width: 150px; }
+  .sec-move { width: 190px; }
+  .sec-replay { flex-basis: 180px; min-width: 180px; }
+}
 h1 { margin: 0; font-size: 18px; letter-spacing: 0.04em; }
 .slot { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 0; }
 .slot:empty { display: none; }
