@@ -55,10 +55,49 @@ def checks(page, url):
     assert "Del clear charges" in page.inner_text("#hud")
     page.keyboard.press("F1")
 
+    # an error message goes away by itself (it used to stay through Move, Flip, Turn ...)
+    page.evaluate("boom.openLevel('glass_only')")
+    page.wait_for_function("boom.mode === 'aim' && document.getElementById('seed').value === '7'")
+    assert page.evaluate(CHARGE, ["tv1", "c0", "blast", 0.2])
+    assert page.evaluate(CHARGE, ["tv1", "c1", "blast", 0.2]) is False
+    assert "At most" in page.inner_text("#msg")
+    page.wait_for_function("!document.getElementById('msg').textContent.includes('At most')", timeout=10000)
+    page.select_option("#level", "")
+    page.wait_for_function("boom.mode === 'aim' && !document.getElementById('level').value")
+
+    # Play shows a pause symbol while the replay runs
+    assert page.evaluate(CHARGE, ["obj1", "c0", "blast", 0.5])
+    page.evaluate("document.activeElement.blur()")  # keys typed into the level <select> do not reach the game
+    page.keyboard.press("Space")
+    page.wait_for_function("boom.mode === 'done'", timeout=60000)
+    assert page.inner_text("#play") == "\u25b6"
+    page.click("#play")
+    assert page.inner_text("#play") != "\u25b6" or page.evaluate("boom.mode") == "done"
+    page.wait_for_function("document.getElementById('play').textContent !== '\u25b6'", timeout=3000)
+    page.click("#play")
+    page.wait_for_function("document.getElementById('play').textContent === '\u25b6'", timeout=3000)
+    page.keyboard.press("Backspace")
+    page.wait_for_function("boom.mode === 'aim'")
+
     # the object and level dropdowns show their whole names (no 90 px stub)
     for sel in ("#asset", "#level"):
         box = page.locator(sel).bounding_box()
         assert box["width"] >= 130, (sel, box)
+
+
+def small_window(page, url):
+    """At 800x600 the main buttons are still on screen (a wider left column once pushed Detonate below the fold)."""
+    page.goto(url)
+    page.wait_for_function("window.boom && window.boom.mode === 'aim'", timeout=120000)
+    page.set_viewport_size({"width": 800, "height": 600})
+    page.wait_for_timeout(400)
+    for sel in ("#detonate", "#reset", "#library-open"):
+        box = page.locator(sel).bounding_box()
+        assert box and box["y"] + box["height"] <= 600, (sel, box)
+
+
+def test_small_window():
+    with_page(small_window, PORT + 1)
 
 
 def test_qa_browser():
