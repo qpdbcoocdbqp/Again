@@ -15,3 +15,35 @@ dependencies = [
     "trimesh",
     "usd-core",
 ]
+
+[tool.ruff]
+# flito_lite 的這些目錄是自 Apple ml-flito / TRELLIS / DINOv2 逐字切片的第三方程式碼，不套用本專案的 lint
+extend-exclude = [
+    "flito_lite/models",
+    "flito_lite/plibs",
+    "flito_lite/trellis",
+    "flito_lite/dinov2",
+    "flito_lite/eval_scripts",
+]
+
+[tool.importlinter]
+root_package = "flito_lite"
+
+[[tool.importlinter.contracts]]
+name = "切片層不得依賴手寫層"
+type = "forbidden"
+source_modules = [
+    "flito_lite.models",
+    "flito_lite.plibs",
+    "flito_lite.trellis",
+    "flito_lite.dinov2",
+    "flito_lite.eval_scripts",
+]
+forbidden_modules = [
+    "flito_lite.pipeline",
+    "flito_lite.int8",
+    "flito_lite.preprocess",
+    "flito_lite.pack",
+    "flito_lite.config",
+    "flito_lite.__main__",
+]

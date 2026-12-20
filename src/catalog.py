@@ -3,7 +3,7 @@ import re
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import click
@@ -46,7 +46,7 @@ def fetch_rows() -> list[tuple]:
             if "/" in e.path:  # only files inside asset folders
                 files[e.path.split("/", 1)[0]].append((e.path, e.size))
 
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    now = datetime.now(UTC).isoformat(timespec="seconds")
     rows = []
     for name, items in files.items():
         allow, ignore = download_patterns(name)
