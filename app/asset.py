@@ -123,7 +123,7 @@ def find_screen(parts: list[Part]) -> int | None:
     for i, p in enumerate(parts):
         lo, hi = p.bbox
         ext = hi - lo
-        if ext[t] > 0.1 * size[t] or ext[a] < 0.85 * size[a] or ext[b] < 0.85 * size[b]:
+        if ext[t] > 0.1 * size[t] or ext[a] < 0.75 * size[a] or ext[b] < 0.75 * size[b]:
             continue
         if ext[a] * ext[b] > best_area:
             best, best_area = i, ext[a] * ext[b]
@@ -133,7 +133,7 @@ def find_screen(parts: list[Part]) -> int | None:
 def planar_uv(p: Part) -> np.ndarray:
     """UV for a flat part: u along the lower-index in-plane axis, v along the higher one (Z unless the part is
     horizontal). Spans 0..1; trimesh flips V on export, so v=1 is the top. The picture reads left-to-right when
-    viewed from the +thin-axis side (the front of TV_a01); from the back it is mirrored."""
+    viewed from the +thin-axis side (the front of monitor_c01); from the back it is mirrored."""
     lo, hi = p.bbox
     t = int(np.argmin(hi - lo))
     a, b = (i for i in range(3) if i != t)

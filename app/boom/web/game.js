@@ -9,9 +9,10 @@ import { install as installCharges } from "./charges.js";
 import { install as installLibrary } from "./library.js";
 import { install as installMove } from "./move.js";
 import { install as installObjects } from "./objects.js";
+import { install as installKeys } from "./keys.js";
 
-const SANDBOX = { max_charges: 8, max_yield: 2 };
-const DEFAULT_ASSET = "TV_a01";
+const SANDBOX = { max_charges: 8, max_yield: 2, seed: 42 };
+const DEFAULT_ASSET = "monitor_c01";
 const $ = (id) => document.getElementById(id);
 const ui = Object.fromEntries(["asset", "level", "ctype", "yield", "yield-out", "seed", "detonate", "again", "newseed",
   "reset", "clear", "speed", "timeline", "play", "stats", "goal", "msg", "hint", "charges"].map((id) => [id, $(id)]));
@@ -24,7 +25,7 @@ const view = new View($("stage"));
 const rules = () => G.level || SANDBOX;
 
 // Hooks for the feature modules (charges.js, move.js, library.js); see game-plan.md section 12.2.
-const listeners = { mode: [], charges: [], built: [] };
+const listeners = { mode: [], charges: [], built: [], tool: [] };
 const clickHandlers = [];
 function emit(event, ...args) {
   for (const fn of listeners[event]) {
@@ -32,9 +33,13 @@ function emit(event, ...args) {
   }
 }
 
+const ERROR_MS = 6000;  // an error stays long enough to read, then goes: it must not hang around through unrelated actions
+let messageTimer;
 function message(text, kind = "info") {
+  clearTimeout(messageTimer);
   ui.msg.textContent = text || "";
   ui.msg.className = text ? kind : "";
+  if (text && kind === "error") messageTimer = setTimeout(() => { if (ui.msg.textContent === text) message(""); }, ERROR_MS);
 }
 
 function setMode(mode) {
@@ -50,13 +55,20 @@ function setMode(mode) {
   ui.level.disabled = busy;
   ui.timeline.disabled = ui.play.disabled = mode !== "done";
   ui.charges.textContent = G.scene ? `${G.scene.charges.length} / ${rules().max_charges}` : "";
+  showHint();
+  emit("mode", mode);
+}
+
+/** The bottom hint follows the mode and, while aiming, the active tool (C charges, M move). */
+function showHint() {
   ui.hint.textContent = {
     loading: "Loading…",
-    aim: "Click an object to place a charge; click a charge to remove it. Drag to orbit, scroll to zoom.",
+    aim: G.tool === "move"
+      ? "Move tool: click an object to select it, drag to slide it (onto another object = stack), Shift+drag turns it. Press C for charges."
+      : "Click an object to place a charge; click a charge to remove it. Drag to orbit, scroll to zoom.",
     live: "Boom.",
     done: "Drag the timeline or press Play to watch again. Again = same seed, New seed = a different break.",
-  }[mode];
-  emit("mode", mode);
+  }[G.mode];
 }
 
 // ---------------------------------------------------------------- scene lifecycle
@@ -68,7 +80,7 @@ const settled = new Map();  // key -> {snap, data: asset name -> the asset data 
 const settleStats = { hits: 0, misses: 0 };
 
 function makeSim(scene) {
-  const key = JSON.stringify([scene.objects, roomOf(scene)]), hit = settled.get(key);
+  const key = JSON.stringify([scene.objects, roomOf(scene), scene.skip_covered !== false]), hit = settled.get(key);
   settled.delete(key);  // re-added below as the most recent entry (dropped if restoring it throws)
   if (hit && scene.objects.every((o) => hit.data[o.asset] === G.data[o.asset])) {
     const sim = new Sim(RAPIER, scene, G.data, hit.snap);
@@ -300,7 +312,7 @@ function bindUi() {
   ui.asset.onchange = () => openSandbox(ui.asset.value);
   ui.level.onchange = () => {
     const lv = G.levels.find((l) => l.id === ui.level.value);
-    if (lv) openLevel(lv); else { ui.yield.max = SANDBOX.max_yield; openSandbox(ui.asset.value); }
+    if (lv) openLevel(lv); else { ui.yield.max = SANDBOX.max_yield; ui.seed.value = SANDBOX.seed; openSandbox(ui.asset.value); }
   };
   ui.yield.oninput = showYield;
   ui.seed.onchange = () => { if (G.mode === "aim") reset(); };
@@ -352,6 +364,7 @@ function loop(now) {
     while (G.acc >= DT && n < 12 && G.sim.phase === "live" && (n === 0 || performance.now() - t0 < STEP_BUDGET_MS)) {
       G.sim.tick(); G.acc -= DT; n++;
     }
+    if (n) G.stepMs = (performance.now() - t0) / n;
     if (G.acc >= DT) G.acc = 0;  // the machine cannot keep up: slow down rather than spiral
     view.updateFromSim();
     if (++G.frameCount % 20 === 0) {  // keep the debris inside the shadow map
@@ -365,6 +378,8 @@ function loop(now) {
     if (i >= G.sim.frames.length - 1) { i = G.sim.frames.length - 1; G.replay.playing = false; }
     showFrame(i);
   }
+  const playLabel = G.mode === "done" && G.replay.playing ? "\u275A\u275A" : "\u25B6";  // pause while playing, play otherwise
+  if (ui.play.textContent !== playLabel) ui.play.textContent = playLabel;
   view.render(dt);
   requestAnimationFrame(loop);
 }
@@ -382,15 +397,17 @@ async function main() {
   ui.ctype.innerHTML = CHARGE_TYPES.map((t) => `<option>${t}</option>`).join("");
   showYield();
   bindUi();
-  for (const install of [installCharges, installMove, installObjects, installLibrary]) install(ctx);
+  for (const install of [installCharges, installMove, installObjects, installLibrary, installKeys]) install(ctx);
   requestAnimationFrame(loop);
   await openSandbox(ui.asset.value);
 }
 
 /** What the feature modules may use (game-plan.md section 12.2). */
 const ctx = {
-  G, view, ui, RAPIER, rules, message, setMode, run, build, reset, openSandbox, openLevel, placeCharge, removeChargeAt, refreshAssets,
+  G, view, ui, RAPIER, rules, message, setMode, run, build, reset, detonate, again, newSeed, clearCharges, openSandbox, openLevel, placeCharge, removeChargeAt, refreshAssets,
   on(event, fn) { listeners[event].push(fn); },
+  /** Tell the other modules that the active tool changed (C / M): they refresh their hints. */
+  toolChanged() { showHint(); emit("tool"); },
   /** fn(pointerEvent) -> true if it handled a left click on the canvas (then no charge is placed). */
   onCanvasClick(fn) { clickHandlers.push(fn); },
   expose(fns) { Object.assign(window.boom, fns); },

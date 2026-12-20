@@ -54,7 +54,7 @@ export function install(ctx) {
     setTimeout(() => { if (G.tool !== "charge") ghostAt(null); });  // after move.js handled the key: M hides the ghost
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyZ") {
       e.preventDefault();
-      if (G.mode === "aim") undo();
+      if (G.mode === "aim" && G.tool === "charge") undo();
     } else if (e.code === "KeyI" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       setPlacement(placement === "inside" ? "surface" : "inside");
     }

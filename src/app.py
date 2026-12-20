@@ -11,8 +11,17 @@ from PIL import Image
 from app.sdg_tab import build_tab as build_sdg_tab
 from src.catalog import DB_PATH, SORTS, query
 from src.model_viewer import MV_PATH, ensure_model_viewer
-from src.simready import (CACHE_DIR, bounds, decimate, download_asset, find_thumbnail, load_meshes, part_color,
-                          part_name, root_usd)
+from src.simready import (
+    CACHE_DIR,
+    bounds,
+    decimate,
+    download_asset,
+    find_thumbnail,
+    load_meshes,
+    part_color,
+    part_name,
+    root_usd,
+)
 
 # Decimation levels: number of grid cells along the longest edge (None = original resolution)
 LEVELS = {"Original": None, "High": 400, "Medium": 200, "Low": 100}
@@ -127,7 +136,7 @@ def file_url(p: Path) -> str:
 
 def viewer_payload(asset: str, level: str) -> str:
     parts = [{"name": part_name(m), "verts": len(m["vertices"]), "tris": len(m["faces"]),
-              "color": "#%02x%02x%02x" % tuple(round(c * 255) for c in part_color(i))}
+              "color": "#" + "".join(f"{round(c * 255):02x}" for c in part_color(i))}
              for i, m in enumerate(meshes_of(asset))]
     return json.dumps({"asset": asset, "src": file_url(build_glb(asset, level)), "mv": file_url(MV_PATH),
                        "parts": parts})

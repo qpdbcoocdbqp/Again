@@ -3,7 +3,7 @@
 A chunk is one connected component of one part (GeomSubset): the asset's natural debris (screws, panels, brackets).
 Everything here is in the glTF frame (Y-up, meters); the browser fractures chunks further at detonation time.
 
-    python -m app.boom.prepare TV_a01 [--force]
+    python -m app.boom.prepare monitor_c01 [--force]
 """
 import json
 from pathlib import Path

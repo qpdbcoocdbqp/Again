@@ -19,6 +19,11 @@ def state(page):
                          " attached: boom.markers().every(m => m.attached)})")
 
 
+# the camera has stopped (OrbitControls damping): points sampled now stay valid for the later clicks
+WAIT_STILL = """() => { const r = boom.ray(300, 300), k = JSON.stringify([...r.o, ...r.d].map(v => Math.round(v * 1e5))), same = window.__ray === k; window.__ray = k;
+  window.__still = same ? (window.__still || 0) + 1 : 0; return window.__still >= 10; }"""
+
+
 def assert_sync(page, n):
     s = state(page)
     assert s["n"] == s["m"] == s["chips"] == n and s["attached"], (n, s)
@@ -77,6 +82,8 @@ def run_checks(page, url):
     page.mouse.click(x, y)  # left click on a marker still removes it
     assert_sync(page, 0)
 
+    page.evaluate("() => { window.__still = 0; }")
+    page.wait_for_function(WAIT_STILL, polling=100, timeout=30000)  # the right drag panned the camera
     # Inside placement along a real click ray. The right drag above panned the camera, which is still gliding: the
     # point is sampled again in the same task as the click, so the camera cannot move in between.
     r = page.evaluate("""() => { const pts = [], c = document.querySelector('#stage canvas').getBoundingClientRect();
@@ -113,7 +120,7 @@ def run_checks(page, url):
     assert with_marker != without, "inside marker is hidden by the shell"
     assert_sync(page, 0)
     # clicking where an inside marker is hidden behind the shell removes it (priority over the shell), in either mode
-    page.evaluate("([x, y]) => boom.placeAt(x, y, {inside: true})", [x, y])
+    assert page.evaluate("([x, y]) => boom.placeAt(x, y, {inside: true})", [x, y]), "no inside charge at the sampled point"
     mx, my = page.evaluate("boom.markerScreen(0)")
     assert page.evaluate("([x, y]) => boom.placeAt(x, y, {inside: false})", [mx, my])
     assert_sync(page, 0)
@@ -151,7 +158,7 @@ def run_checks(page, url):
     # (c0: thickness along local x, 0..0.1 m): both faces, near the lower edge and the side, one that once dropped a plate
     # through the floor (minY -365 m). The floor guard keeps every body's centre above -5 cm (game-plan.md 11: 2-3 cm).
     for pt in ([0.05, 0.2, 0.4], [0.02, 0.2, -0.4], [0.08, 0.2, 0.0], [0.02, 0.5, 0.0], [0.05, 0.5, 0.0], [0.08, 0.2, 0.4]):
-        sc = {"seed": 42, "objects": [{"id": "obj1", "asset": "TV_a01", "pose": {"pos": [0, 0, 0], "yaw": 0}}],
+        sc = {"seed": 42, "objects": [{"id": "obj1", "asset": "monitor_c01", "pose": {"pos": [0, 0, 0], "yaw": 0}}],
               "charges": [{"object": "obj1", "chunk": "c0", "point": pt, "normal": [1, 0, 0], "type": "blast", "yield": 0.5, "inside": True}]}
         assert page.evaluate("s => boom.openScene(s)", sc)
         page.evaluate("boom.detonate(); boom.finish()")
@@ -160,7 +167,7 @@ def run_checks(page, url):
     print("  inside charges at fixed points: nothing below the floor")
 
     # scene validation of the new field
-    assert page.evaluate("s => boom.openScene(s)", {"seed": 1, "objects": [{"id": "a", "asset": "TV_a01", "pose": {"pos": [0, 0, 0], "yaw": 0}}],
+    assert page.evaluate("s => boom.openScene(s)", {"seed": 1, "objects": [{"id": "a", "asset": "monitor_c01", "pose": {"pos": [0, 0, 0], "yaw": 0}}],
                                                     "charges": [{"object": "a", "chunk": "c0", "point": [0, 0, 0], "normal": [0, 1, 0], "type": "blast", "yield": 1, "inside": 1}]}) is False
 
 

@@ -27,6 +27,9 @@ export function install(ctx) {
   let initial = new Map();  // object id -> pose at scene start (for "Reset pose")
   let initialScene = null;
   let drag = null;
+  let history = [];  // Undo (Ctrl+Z, Move tool): objects and charges as they were before each move / removal
+  const HISTORY_MAX = 30;
+  const remember = () => { history.push(structuredClone({ objects: G.scene.objects, charges: G.scene.charges })); if (history.length > HISTORY_MAX) history.shift(); };
 
   // ---------------------------------------------------------------- UI
   const slot = document.getElementById("slot-move");
@@ -80,7 +83,7 @@ export function install(ctx) {
     outline = new THREE.Box3Helper(b, 0x2f6fed);
     view.scene.add(outline);
   }
-  function setTool(tool) { G.tool = tool; refresh(); }
+  function setTool(tool) { G.tool = tool; refresh(); ctx.toolChanged(); }
   for (const b of toolBtns) b.onclick = () => setTool(b.dataset.tool);
   slot.querySelector('[data-act="flip"]').onclick = () => flip();
   slot.querySelector('[data-act="turn"]').onclick = () => turn();
@@ -92,6 +95,16 @@ export function install(ctx) {
     if (e.ctrlKey || e.metaKey || e.altKey || ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
     if (e.code === "KeyC") setTool("charge");
     else if (e.code === "KeyM") setTool("move");
+    else if (G.tool !== "move") return;
+    else if (e.code === "Escape" && G.selected) { G.selected = null; refresh(); }
+    else if (e.code === "Delete" && G.selected && G.mode === "aim") removeObject();
+  });
+  // Ctrl+Z belongs to the Move tool while it is in use (charges.js handles it for the Charge tool)
+  window.addEventListener("keydown", (e) => {
+    if (G.tool !== "move" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.code !== "KeyZ") return;
+    if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+    e.preventDefault();
+    undoMove();
   });
 
   ctx.on("mode", refresh);
@@ -99,6 +112,7 @@ export function install(ctx) {
     if (drag) endDrag(null, false);  // the world was replaced under the drag: drop it (also restores the cursor / camera)
     if (scene !== initialScene) {  // a new scene: remember where its objects start
       initialScene = scene;
+      history = [];
       initial = new Map(scene.objects.map((o) => [o.id, structuredClone(o.pose)]));
     }
     // objects added to / removed from this scene (objects.js, Remove): an added one starts where it was put; a removed
@@ -321,6 +335,7 @@ export function install(ctx) {
   function applyPlan(moves, id) {
     if (G.mode !== "aim" || ![...moves.keys()].every((k) => G.scene?.objects.some((o) => o.id === k))) return Promise.resolve(false);
     const before = G.scene.objects.map((x) => x.pose);
+    remember();
     if ([...moves.values()].some((p) => p.pos[1] > 0 && !p.mount)) {  // stacking: the others are rebuilt as they rest
       const rest = G.scene.objects.map((x) => (moves.has(x.id) || x.pose.mount ? x.pose  // now, so a support does not
         : restPose(x.id)));                                                              // topple again from its start pose
@@ -329,7 +344,7 @@ export function install(ctx) {
     for (const x of G.scene.objects) if (moves.has(x.id)) x.pose = moves.get(x.id);
     G.selected = id;
     return ctx.run(async () => { await ctx.build(G.scene, false); ctx.setMode("aim"); }).then((ok) => {
-      if (!ok) G.scene.objects.forEach((x, i) => { x.pose = before[i]; });  // run() kept the old sim: stay in step with it
+      if (!ok) { G.scene.objects.forEach((x, i) => { x.pose = before[i]; }); history.pop(); }  // run() kept the old sim: stay in step with it
       return ok;
     });
   }
@@ -354,6 +369,16 @@ export function install(ctx) {
     return pose;
   }
 
+  /** Undo the last move / removal: the objects and charges come back as they were. */
+  async function undoMove() {
+    if (G.mode !== "aim" || !history.length) return false;
+    const snap = history.pop(), { objects, charges } = G.scene;
+    Object.assign(G.scene, snap);
+    const ok = await ctx.run(async () => { await ctx.build(G.scene, false); ctx.setMode("aim"); });
+    if (!ok) { Object.assign(G.scene, { objects, charges }); history.push(snap); }
+    return ok;
+  }
+
   /** Take object `id` (default: the selected one) and its charges out of the scene. Sandbox only; never the last one. */
   async function removeObject(id) {
     id = target(id);
@@ -364,10 +389,11 @@ export function install(ctx) {
       return false;
     }
     const { objects, charges } = G.scene;
+    remember();
     G.scene.objects = objects.filter((o) => o.id !== id);
     G.scene.charges = charges.filter((c) => c.object !== id);
     return ctx.run(async () => { await ctx.build(G.scene, false); ctx.setMode("aim"); }).then((ok) => {
-      if (!ok) Object.assign(G.scene, { objects, charges });  // the old sim is still shown: keep the scene in step
+      if (!ok) { Object.assign(G.scene, { objects, charges }); history.pop(); }  // the old sim is still shown: keep the scene in step
       return ok;
     });
   }
@@ -477,7 +503,8 @@ export function install(ctx) {
   ctx.onCanvasClick((e) => {
     if (G.tool !== "move") return false;
     const hit = hitObject(e);
-    if (hit) { G.selected = hit.id; refresh(); }
+    G.selected = hit ? hit.id : null;  // a click on the floor or the walls deselects
+    refresh();
     return true;
   });
 
@@ -513,6 +540,8 @@ export function install(ctx) {
     /** What dragging the centre of object `id` to world point `p` does (a wall-hung object: a point on a wall). */
     moveTo: (id, p, wall) => applyPlan(plan(id, new THREE.Quaternion(), new THREE.Vector3(...p), WALLS.find((w) => w.key === wall)), id),
     removeObject: (id) => removeObject(id),
+    undoMove,
+    historyLength: () => history.length,
   });
   refresh();
 }

@@ -1,0 +1,509 @@
+import typing as T
+
+try:
+    import xformers.ops as xops
+except ImportError:
+    xops = None
+
+
+import torch
+
+from torch.nn.attention import SDPBackend, sdpa_kernel
+
+
+FLASH_ATTN_DTYPE = torch.bfloat16
+
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+if device.type == "cuda":
+    current_device = torch.cuda.current_device()
+    capability = torch.cuda.get_device_capability(current_device)
+    # Generally, bfloat16 is supported on GPUs with compute capability 8.0 and higher (Ampere and newer architectures).
+    supports_bfloat16 = capability[0] >= 8
+    if not supports_bfloat16:
+        print(f"bfloat16 not supported: use float16 for flash attention")
+        FLASH_ATTN_DTYPE = torch.float16
+else:
+    FLASH_ATTN_DTYPE = torch.float16
+
+
+def structural_memory_efficient_attention(
+    query: torch.Tensor,  # (b, n, h, d)
+    key: torch.Tensor,  # (b, m, h, d)
+    value: torch.Tensor,  # (b, m, h, dv)
+    p: float = 0.0,
+    scale: T.Optional[float] = None,
+    structural_attn_dict: T.Dict[str, T.Any] = None,
+    attn_backend: str = None,
+) -> torch.Tensor:
+    """
+    Structural attention that supports various types of structures.
+
+    Args:
+        query:
+            (b, n, h, d)
+        key:
+            (b, m, h, d)
+        value:
+            (b, m, h, dv)  to use flash attention, dv should be equal to d
+        p:
+            dropout probability
+        scale:
+            Scaling factor for Q @ K.transpose(). If set to None,
+            the default scale (q.shape[-1]**-0.5) will be used.
+        structural_attn_dict:
+            dict containing the structural mode and information.
+            If None, typical attention is used.
+
+            mode = 'xops'
+                use the standard attn_bias from xformers
+                attn_bias: xops.fmha.attn_bias.AttentionBias
+
+            mode = 'sort_kv_per_b'
+                sort the key and value along the sequence dimension based on the given sort_idx
+
+            mode = 'sorted_kv_per_b'
+                the input key and value are already sorted along the sequence dimension based on the given sort_idx
+
+            mode = 'sort_qkv_with_b'
+                sort the query, key and value by first reshape to (1, b*m, h, d) then sort based on the given sort_idx
+
+            mode = 'sorted_qkv_with_b'
+                first reshape query, key and value to (1, b*m, h, d) then,
+                they are already sorted based on the given sort_idx
+
+            mode = 'pointwise'
+                each query will only attend to one key, so no need to run attention, simple do an index_select
+
+
+    Returns:
+        attention output:
+            (b, n, h, dv=d)
+    """
+
+    if structural_attn_dict is None:
+        if attn_backend is None:
+            if xops is not None:
+                attn_backend = "xformers"
+            else:
+                attn_backend = "pytorch"
+
+        if attn_backend == "xformers":
+            with torch.autocast(device_type="cuda", enabled=False):
+                ori_dtype = value.dtype
+                out = xops.memory_efficient_attention(
+                    query.to(dtype=FLASH_ATTN_DTYPE),  # (b, n, h, dim_head)
+                    key.to(dtype=FLASH_ATTN_DTYPE),  # (b, m, h, dim_head)
+                    value.to(dtype=FLASH_ATTN_DTYPE),  # (b, m, h, dim_head)
+                    p=p,
+                    scale=scale,
+                    attn_bias=None,
+                ).to(dtype=ori_dtype)  # (b, n, h, dim_head)
+            return out
+        elif attn_backend == "pytorch":
+            # Fallback: PyTorch native SDPA (CPU / MPS)
+            # xformers layout: (b, n, h, d) -> PyTorch SDPA: (b, h, n, d)
+            q = query.transpose(1, 2)  # (b, h, n, d)
+            k = key.transpose(1, 2)  # (b, h, m, d)
+            v = value.transpose(1, 2)  # (b, h, m, d)
+            out = torch.nn.functional.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                scale=scale,
+                dropout_p=p,
+            )  # (b, h, n, d)
+            return out.transpose(1, 2)  # (b, n, h, d)
+        elif attn_backend == "math":
+            # PyTorch SDPA with math backend
+            # xformers layout: (b, n, h, d) -> PyTorch SDPA: (b, h, n, d)
+            with sdpa_kernel(SDPBackend.MATH):
+                out = torch.nn.functional.scaled_dot_product_attention(
+                    query.transpose(1, 2),  # (b, h, n, d)
+                    key.transpose(1, 2),  # (b, h, m, d)
+                    value.transpose(1, 2),  # (b, h, m, d)
+                    scale=scale,
+                    dropout_p=p,
+                )  # (b, h, n, d)
+            return out.transpose(1, 2)  # (b, n, h, d)
+
+        elif attn_backend == "flash":
+            # flash attn layout: (b, n, h, d)
+            from flash_attn import flash_attn_func
+
+            with torch.autocast(device_type="cuda", enabled=False):
+                ori_dtype = value.dtype
+                out = flash_attn_func(
+                    q=query.to(dtype=FLASH_ATTN_DTYPE),
+                    k=key.to(dtype=FLASH_ATTN_DTYPE),
+                    v=value.to(dtype=FLASH_ATTN_DTYPE),
+                    softmax_scale=scale,
+                    dropout_p=p,
+                ).to(dtype=ori_dtype)  # (b, h, n, d)
+            return out  # (b, n, h, d)
+        elif attn_backend == "jvp_flash":
+            from jvp_flash_attention.jvp_attention import MIN_SEQUENCE_LENGTH, JVPAttn
+            # some constraints on jvp_flash_attention
+            # 1. the original jvp_flash_attention supports only self attention (seq_q = seq_kv)
+            #    though we have implemented cross attention version.
+            # 2. dim of heads = {32, 64, 128, 256}
+            # 3. same head dim for all q, k, v
+            # 4. seq_q and seq_kv is divisible by 32
+
+            # xformers layout: (b, n, h, d) -> jvp_flash_attn: (b, h, n, d)
+            # assert p < 1e-6, f"dropout not supported, {p}"
+            with torch.autocast(device_type="cuda", enabled=False):
+                ori_dtype = value.dtype
+                q = query.transpose(1, 2).to(dtype=FLASH_ATTN_DTYPE)  # (b, h, n, d)
+                k = key.transpose(1, 2).to(dtype=FLASH_ATTN_DTYPE)  # (b, h, m, d)
+                v = value.transpose(1, 2).to(dtype=FLASH_ATTN_DTYPE)  # (b, h, m, d)
+
+                # Pad seq dims to next multiple of MIN_SEQUENCE_LENGTH (32)
+                BLK = MIN_SEQUENCE_LENGTH
+                n = q.shape[2]
+                m = k.shape[2]
+                pad_n = (BLK - n % BLK) % BLK
+                pad_m = (BLK - m % BLK) % BLK
+
+                if pad_n > 0:
+                    q = torch.nn.functional.pad(q, (0, 0, 0, pad_n))  # pad seq dim at the end
+                if pad_m > 0:
+                    k = torch.nn.functional.pad(k, (0, 0, 0, pad_m))
+                    v = torch.nn.functional.pad(v, (0, 0, 0, pad_m))
+
+                # Mask out padded KV positions so they don't affect softmax
+                attn_mask = None
+                if pad_m > 0:  # kv
+                    # (1, 1, 1, m+pad_m) — broadcasts over batch, heads, queries
+                    attn_mask = torch.ones(1, 1, 1, m + pad_m, dtype=torch.bool, device=q.device)
+                    attn_mask[..., m:] = False
+
+                out = JVPAttn.fwd_dual(
+                    q,
+                    k,
+                    v,
+                    attn_mask=attn_mask,
+                    sm_scale=scale,
+                    dropout_p=p,
+                )  # (b, h, n+pad_n, d)
+
+                # Slice off padded query rows
+                if pad_n > 0:
+                    out = out[:, :, :n, :]
+
+            return out.to(dtype=ori_dtype).transpose(1, 2)  # (b, n, h, d)
+
+        elif attn_backend == "jvp_utils":
+            # The Triton JVP flash-attention kernels this name selected are not part of the release
+            # (their upstream license does not allow it). "math" and "jvp_flash" both support JVP.
+            raise NotImplementedError(
+                "attn_backend='jvp_utils' is not available in this release; use 'math' or 'jvp_flash' "
+                "(optim_config.jvp_attn_backend)."
+            )
+
+        else:
+            raise NotImplementedError
+
+    # structural attention
+    mode = structural_attn_dict["mode"]
+
+    if mode == "xops":
+        assert "attn_bias" in structural_attn_dict
+        with torch.autocast(device_type="cuda", enabled=False):
+            ori_dtype = value.dtype
+            out = xops.memory_efficient_attention(
+                query.to(dtype=FLASH_ATTN_DTYPE).contiguous(),  # (b, n, h, dim_head)
+                key.to(dtype=FLASH_ATTN_DTYPE).contiguous(),  # (b, m, h, dim_head)
+                value.to(dtype=FLASH_ATTN_DTYPE).contiguous(),  # (b, m, h, dim_head)
+                p=p,
+                scale=scale,
+                attn_bias=structural_attn_dict["attn_bias"],
+            ).to(dtype=ori_dtype)  # (b, n, h, dim_head)
+        return out
+    elif mode in {
+        "sort_kv_per_b",
+        "sorted_kv_per_b",
+        "sort_qkv_with_b",
+        "sorted_qkv_with_b",
+    }:
+        return _structural_attn(
+            query=query,  # (b, n, h, d)
+            key=key,  # (b, m, h, d)
+            value=value,  # (b, m, h, dv=d)
+            p=p,
+            scale=scale,
+            structural_attn_dict=structural_attn_dict,
+        )
+    elif mode == "pointwise":
+        return _structural_attn_pointwise(
+            query=query,  # (b, n, h, d)
+            key=key,  # (b, m, h, d)
+            value=value,  # (b, m, h, dv=d)
+            p=p,
+            scale=scale,
+            structural_attn_dict=structural_attn_dict,
+        )
+    else:
+        raise NotImplementedError
+
+
+def _structural_attn(
+    query: torch.Tensor,  # (b, n, h, d)
+    key: torch.Tensor,  # (b, m, h, d)
+    value: torch.Tensor,  # (b, m, h, dv=d)
+    p: float = 0.0,
+    scale: T.Optional[float] = None,
+    structural_attn_dict: T.Dict[str, T.Any] = None,
+) -> torch.Tensor:
+    r"""
+    Structural attention where each query attends to a non-overlapping
+    region of the keys.
+
+    Args:
+        query:
+            (b, n, h, d)
+        key:
+            (b, m, h, d)
+        value:
+            (b, m, h, dv)  to use flash attention, dv should be equal to d
+        p:
+            dropout probability
+        scale:
+            Scaling factor for Q @ K.transpose(). If set to None,
+            the default scale (q.shape[-1]**-0.5) will be used.
+
+        structural_attn_dict:
+            mode:
+                'sort_kv_per_b': we need to sort the key and value along
+                    the sequence dimension based on the given sort_idx
+                'sorted_kv_per_b': the input key and value are already sorted
+                    along the sequence dimension based on the given sort_idx
+                'sort_qkv_with_b': we need to sort the query, key and value
+                    after first reshape to (1, b*m, h, d) then sort based on the given sort_idx
+                'sorted_qkv_with_b': the input query, key and value are already sorted.
+                    all we need is to reshape
+
+            attn_biases:
+                list of (num_chunks, ) xops.fmha.attn_bias.BlockDiagonalMask.
+                each is a xformers attention bias object.
+
+            q_start_idxs:
+                list of int, (num_chunks + 1,).
+                start index of chunk after sorted, reshaped, and removed redundant queries
+
+            kv_start_idxs:
+                list of int, (num_chunks + 1,).
+                start index of chunk after sorted, reshaped, and removed redundant key and value
+
+            kv_seq_sort_idxs (optinal):
+                (b, m) or None. If mode='sort_kv_per_b', used to sort key and value along m (seq dimension)
+
+            kv_bseq_sort_idxs (optinal):
+                (bm,) or None. If mode='sort_kv_with_b', used to sort key and value along (b*m,)
+
+            q_bseq_sort_idx (optional):
+                (bn,) or None. If mode='sort_kv_with_b', used to sort query along (b*n,)
+
+            nonzero_query_idxs:
+                (num_nonzero_query,) after reshape everything to (1, b*seq, h, d),
+                it is used to remove queries that will not attend to any keys.
+                These queries cause nan during backward.
+
+            num_kv_padded (optional):
+                int, after kv reshaped to (1, b*m, h, d), number of redundant kv at the end
+
+    Returns:
+        attention output:
+            (b, n, h, dv)
+    """
+
+    assert structural_attn_dict.get("attn_biases", None) is not None  # (num_chunks, )
+    assert structural_attn_dict.get("q_start_idxs", None) is not None  # (num_chunks + 1, )
+    assert structural_attn_dict.get("kv_start_idxs", None) is not None  # (num_chunks + 1, )
+    mode = structural_attn_dict["mode"]
+
+    b, n, h, d = query.shape
+    _b, m, _h, d = key.shape
+    _b, _m, _h, dv = value.shape
+
+    # reshape and sort, or sort then reshape, depending on mode
+    # regardless, the resulted query, key, value should have shape (b*seq, h, d)
+    if mode == "sort_kv_per_b":
+        # sort kv along the sequence dimension
+        assert structural_attn_dict.get("kv_seq_sort_idxs", None) is not None
+        kv_sort_idx = structural_attn_dict["kv_seq_sort_idxs"]  # (b, m)
+        key = torch.gather(
+            key,  # (b, m, h, d)
+            dim=1,
+            index=kv_sort_idx.reshape(b, m, 1, 1).expand(-1, -1, h, d),
+        )  # (b, m, h, d)
+        value = torch.gather(
+            value,  # (b, m, h, dv)
+            dim=1,
+            index=kv_sort_idx.reshape(b, m, 1, 1).expand(-1, -1, h, dv),
+        )  # (b, m, h, dv)
+
+        # reshaoe
+        query = query.reshape(b * n, h, d)  # (bn, h, d)
+        key = key.reshape(b * m, h, d)  # (b * m, h, d)
+        value = value.reshape(b * m, h, dv)  # (b * m, h, dv)
+
+    elif mode == "sorted_kv_per_b":
+        # reshaoe
+        query = query.reshape(b * n, h, d)  # (bn, h, d)
+        key = key.reshape(b * m, h, d)  # (b * m, h, d)
+        value = value.reshape(b * m, h, dv)  # (b * m, h, dv)
+
+    elif mode == "sort_qkv_with_b":
+        # we first reshape to (1, b*seq, h, d), then we sort
+        assert structural_attn_dict.get("q_bseq_sort_idx", None) is not None
+        assert structural_attn_dict.get("kv_bseq_sort_idx", None) is not None
+        q_sort_idx = structural_attn_dict["q_bseq_sort_idx"]  # (bn,)
+        kv_sort_idx = structural_attn_dict["kv_bseq_sort_idx"]  # (bm,)
+
+        # sort query (b, n, h, d) -> (b * n, h, d)
+        query = query.reshape(b * n, h, d)  # (bn, h, d)
+        query = query[q_sort_idx]  # (bn, h, d)
+
+        # sort key (b, m, h, d) -> (1, b * m, h, d)
+        key = key.reshape(b * m, h, d)  # (bm, h, d)
+        key = key[kv_sort_idx]  # (bm, h, d)
+
+        # sort value (b, m, h, dv) -> (1, b * m, h, dv)
+        value = value.reshape(b * m, h, dv)  # (bm, h, dv)
+        value = value[kv_sort_idx]  # (bm, h, dv)
+
+    elif mode == "sorted_qkv_with_b":
+        # we only need to reshape to (1, b*seq, h, d)
+        query = query.reshape(b * n, h, d)  # (bn, h, d)
+        key = key.reshape(b * m, h, d)  # (bm, h, d)
+        value = value.reshape(b * m, h, dv)  # (bm, h, dv)
+
+    else:
+        raise NotImplementedError(f"{mode} not implemented")
+
+    # remove redundant query and keys
+    assert query.shape == (b * n, h, d)
+    assert key.shape == (b * m, h, d)
+    assert value.shape == (b * m, h, dv)
+
+    nonzero_query_idxs = structural_attn_dict.get("nonzero_query_idxs", None)  # (num_nonzero_query,)
+    if nonzero_query_idxs is not None:
+        query = query[nonzero_query_idxs].unsqueeze(0)  # (q', h, d)
+
+    num_kv_padded: int = structural_attn_dict.get("num_kv_padded", None)  # (,)
+    if num_kv_padded is not None:
+        num_valid = b * m - num_kv_padded
+        key = key[:num_valid]  # (k', h, d)
+        value = value[:num_valid]  # (k', h, dv)
+
+    # attention
+    attn_biases: T.List[xops.AttentionBias] = structural_attn_dict["attn_biases"]  # (num_chunks,)
+    q_start_idxs: T.List[int] = structural_attn_dict["q_start_idxs"]  # (num_chunks + 1, )
+    kv_start_idxs: T.List[int] = structural_attn_dict["kv_start_idxs"]  # (num_chunks + 1, )
+    num_chunks = len(attn_biases)
+
+    # go through each chunk
+    outs = []
+    for chunk_idx in range(num_chunks):
+        attn_bias = attn_biases[chunk_idx]
+        if len(attn_bias.q_seqinfo.seqstart) > 2**16:
+            raise RuntimeError(f"attn_bias.q: nblock={len(attn_bias.q_seqinfo.seqstart)}")
+        if len(attn_bias.k_seqinfo.seqstart) > 2**16:
+            raise RuntimeError(f"attn_bias.k: nblock={len(attn_bias.k_seqinfo.seqstart)}")
+
+        with torch.autocast(device_type="cuda", enabled=False):
+            ori_dtype = value.dtype
+            out = xops.memory_efficient_attention(
+                query=query[None, q_start_idxs[chunk_idx] : q_start_idxs[chunk_idx + 1]].to(
+                    dtype=FLASH_ATTN_DTYPE
+                ),  # (1, seq=bn_chunk, h, d)
+                key=key[None, kv_start_idxs[chunk_idx] : kv_start_idxs[chunk_idx + 1]].to(dtype=FLASH_ATTN_DTYPE),
+                value=value[None, kv_start_idxs[chunk_idx] : kv_start_idxs[chunk_idx + 1]].to(dtype=FLASH_ATTN_DTYPE),
+                p=p,
+                scale=scale,
+                attn_bias=attn_bias,
+            ).to(dtype=ori_dtype)  # (1, seq=bn_chunk, h, dv)
+        outs.append(out)
+    out = torch.cat(outs, dim=1)  # (1, q', h, dv)
+
+    # we need to inflat the result to the original shape with zero
+    if nonzero_query_idxs is not None:
+        _attn_out = torch.zeros(
+            b * n,
+            h,
+            dv,
+            dtype=out.dtype,
+            device=out.device,
+        )  # (bn, h, dv)
+        _attn_out[nonzero_query_idxs] = out.squeeze(0)
+        out = _attn_out.reshape(b, n, h, dv)  # (b, n, h, dv)
+    else:
+        out = out.reshape(b, n, h, dv)  # (b, n, h, dv)
+
+    return out
+
+
+def _structural_attn_pointwise(
+    query: torch.Tensor,  # (b, n, h, d)
+    key: torch.Tensor,  # (b, m, h, d)
+    value: torch.Tensor,  # (b, m, h, dv=d)
+    p: float = 0.0,
+    scale: T.Optional[float] = None,
+    structural_attn_dict: T.Dict[str, T.Any] = None,
+) -> torch.Tensor:
+    r"""
+    Structural attention where each query attends to a non-overlapping
+    region of the keys.
+
+    Args:
+        query:
+            (b, n, h, d)
+        key:
+            (b, m, h, d)
+        value:
+            (b, m, h, dv)  to use flash attention, dv should be equal to d
+        p:
+            dropout probability
+        scale:
+            Scaling factor for Q @ K.transpose(). If set to None,
+            the default scale (q.shape[-1]**-0.5) will be used.
+
+        structural_attn_dict:
+            mode = 'pointwise'
+                each query will only attend to one key, so no need to run attention, simple do an index_select
+
+            valid_query_mask (optional):
+                (b, n) bool, whether the query actually attend to at least a key
+
+            kv_idxs:
+                (b, n) long, the key index along each b (ie, midx) attended by each query
+
+    Returns:
+        attention output:
+           (b, n, h, dv)
+    """
+
+    mode = structural_attn_dict["mode"]
+    assert mode == "pointwise"
+
+    b, n, h, d = query.shape
+    _b, m, _h, d = key.shape
+    _b, _m, _h, dv = value.shape
+
+    kv_idxs = structural_attn_dict.get("kv_idxs", None)  # (b, n)
+    assert kv_idxs is not None
+
+    # gather
+    value = value.reshape(b * m, h, dv)  # (b*m, h, dv)
+    out = value[kv_idxs.reshape(-1)].reshape(b, n, h, dv)  # (b, n, h, dv)
+
+    # set the out to be zero if valid_query_mask is False
+    valid_query_mask = structural_attn_dict.get("valid_query_mask", None)  # (b, n)
+    if valid_query_mask is not None:
+        out[~valid_query_mask] = 0
+
+    return out
+

@@ -1,10 +1,10 @@
 """Room (floor, walls, ceiling) and multi-object scenes in a real browser.
-Needs data/TV_a01 and data/IV_pole_b01 downloaded and `playwright` installed; skipped otherwise.
+Needs data/monitor_c01 and data/misc_pole_bamboo_a01 downloaded and `playwright` installed; skipped otherwise.
 Run: python -m tests.test_boom_room_browser  (also pytest-compatible). Starts its own server on port 7889."""
 from tests.test_boom_browser import CHARGE, with_page
 
 PORT = 7889
-TV = {"id": "tv", "asset": "TV_a01", "pose": {"pos": [0, 0, 0], "yaw": 0}}
+TV = {"id": "tv", "asset": "monitor_c01", "pose": {"pos": [0, 0, 0], "yaw": 0}}
 # Step the explosion by hand. After every step: the deepest point of any piece past a wall or the ceiling, and the number
 # of body-steps whose centre of mass was outside the room. Returns those and the deepest point after the last step.
 CONTAIN = """() => {
@@ -27,7 +27,7 @@ CONTAIN = """() => {
   }
   return out;
 }"""
-CHUNKS = ["c0", "c5", "c10", "c20", "c30", "c40", "c50", "c60"]
+CHUNKS = ["c0", "c3", "c6", "c9", "c12", "c15", "c18", "c20"]  # the monitor has chunks c0..c20
 
 
 def check_room(page):
@@ -60,8 +60,8 @@ def check_room(page):
 
 def check_add_remove(page):
     assert page.evaluate("s => boom.openScene(s)", {"seed": 3, "charges": [], "objects": [TV]})
-    assert page.evaluate("boom.addObject('IV_pole_b01')") == "obj2"
-    assert page.evaluate("boom.addObject('TV_a01')") == "obj3"
+    assert page.evaluate("boom.addObject('misc_pole_bamboo_a01')") == "obj2"
+    assert page.evaluate("boom.addObject('monitor_c01')") == "obj3"
     objs = page.evaluate("boom.scene.objects")
     assert [o["id"] for o in objs] == ["tv", "obj2", "obj3"], objs
     # the settled objects do not overlap (circles around their footprints)
@@ -70,7 +70,7 @@ def check_add_remove(page):
         for j in range(i):
             d = ((c[i]["x"] - c[j]["x"]) ** 2 + (c[i]["z"] - c[j]["z"]) ** 2) ** 0.5
             assert d > c[i]["r"] + c[j]["r"], (i, j, c)
-    assert page.evaluate("boom.bodies()") == 1 + 22 + 1
+    assert page.evaluate("boom.bodies()") == 5 + 1 + 5  # monitor, bamboo pole, monitor
     assert page.is_enabled("#slot-objects .obj-add")
     # an added object's start pose is where Add put it: Reset pose after a move goes back there
     start = objs[2]["pose"]
@@ -79,27 +79,27 @@ def check_add_remove(page):
     assert page.evaluate("boom.scene.objects[2].pose") == start
 
     # removing an object also removes its charges; the last object stays
-    assert page.evaluate(CHARGE, ["obj2", "c40", "blast", 1.0]) and page.evaluate(CHARGE, ["tv", "c0", "blast", 1.0])
+    assert page.evaluate(CHARGE, ["obj2", "c0", "blast", 1.0]) and page.evaluate(CHARGE, ["tv", "c0", "blast", 1.0])
     assert page.evaluate("boom.removeObject('obj2')") is True
     assert [o["id"] for o in page.evaluate("boom.scene.objects")] == ["tv", "obj3"]
     assert [ch["object"] for ch in page.evaluate("boom.scene.charges")] == ["tv"]
-    assert page.evaluate("boom.bodies()") == 2
+    assert page.evaluate("boom.bodies()") == 5 + 5
     assert page.evaluate("boom.removeObject('obj3')") is True
     assert page.evaluate("boom.removeObject('tv')") is False and len(page.evaluate("boom.scene.objects")) == 1
 
     # after an explosion, Add goes back to the scene before it
     page.evaluate("boom.detonate(); boom.finish()")
-    assert page.evaluate("boom.addObject('TV_a01')") == "obj2" and page.evaluate("boom.mode") == "aim"
+    assert page.evaluate("boom.addObject('monitor_c01')") == "obj2" and page.evaluate("boom.mode") == "aim"
     assert page.evaluate("boom.scene.charges.length") == 1
     print("  add / remove: placed on free floor without overlap, charges follow their object")
 
 
 def check_multi_explosion(page):
     scene = {"seed": 9, "charges": [], "objects": [
-        TV, {"id": "pole", "asset": "IV_pole_b01", "pose": {"pos": [1.4, 0, 0.3], "yaw": 45}},
-        {"id": "tv2", "asset": "TV_a01", "pose": {"pos": [-0.5, 0, 1.6], "yaw": 90}}]}
+        TV, {"id": "pole", "asset": "misc_pole_bamboo_a01", "pose": {"pos": [1.4, 0, 0.3], "yaw": 45}},
+        {"id": "tv2", "asset": "monitor_c01", "pose": {"pos": [-0.5, 0, 1.6], "yaw": 90}}]}
     assert page.evaluate("s => boom.openScene(s)", scene)
-    page.evaluate(CHARGE, ["pole", "c40", "blast", 2.0])
+    page.evaluate(CHARGE, ["pole", "c0", "blast", 2.0])
     page.evaluate(CHARGE, ["tv2", "c0", "shaped", 1.0])
     page.evaluate("boom.detonate(); boom.finish()")
     first = page.evaluate("boom.poses()")
@@ -119,10 +119,10 @@ def check_levels(page):
         return page.evaluate("boom.goals()")
 
     # known solutions (deterministic) and a known failure: the levels can be cleared, and placement / yield matter
-    g = play("chain_reaction", "pole1", "c40", "blast", 1.5)
+    g = play("chain_reaction", "pole1", "c0", "blast", 1.5)
     assert all(x["ok"] for x in g), g
     assert not page.is_enabled("#slot-objects .obj-add")  # no adding objects in a level
-    g = play("chain_reaction", "pole1", "c0", "blast", 2.0)
+    g = play("chain_reaction", "pole1", "c0", "blast", 0.5)  # too weak: only the pole moves
     assert not all(x["ok"] for x in g), g
     g = play("surgical", "tv2", "c0", "blast", 0.3)
     assert all(x["ok"] for x in g), g

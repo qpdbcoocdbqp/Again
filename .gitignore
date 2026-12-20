@@ -2,9 +2,11 @@
 .venv/
 *.pyc
 uv.lock
+*.egg-info
 
 # Downloaded assets, previews and catalog (re-creatable)
 data/
+samples/
 
 # local developer tools of the native game (benchmarks, probes)
 native/dev/
@@ -12,3 +14,8 @@ native/dev/
 # polyscope / Dear ImGui window state
 .polyscope.ini
 imgui.ini
+dev*
+
+# Python caches and generated outputs
+__pycache__/
+*.ply
