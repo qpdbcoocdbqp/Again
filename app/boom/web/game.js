@@ -5,11 +5,14 @@ import { loadAsset } from "./assets.js";
 import { DT, Sim } from "./physics.js";
 import { CHARGE_TYPES, pieceId, roomOf, singleObjectScene, validateScene } from "./scene.js";
 import { View } from "./view.js";
+import { install as installAim } from "./aim.js";
 import { install as installCharges } from "./charges.js";
 import { install as installLibrary } from "./library.js";
 import { install as installMove } from "./move.js";
 import { install as installObjects } from "./objects.js";
 import { install as installKeys } from "./keys.js";
+import { install as installFx } from "./fx.js";
+import { install as installProgress } from "./progress.js";
 
 const SANDBOX = { max_charges: 8, max_yield: 2, seed: 42 };
 const DEFAULT_ASSET = "monitor_c01";
@@ -248,30 +251,31 @@ async function refreshAssets() {
 // ---------------------------------------------------------------- results
 const pct = (x) => `${Math.round(x * 100)}%`;
 
-/** Goals (levels.yaml). A goal with `object` looks at that object only; otherwise at the whole scene. */
+/** Goals (levels.yaml). A goal with `object` looks at that object only; otherwise at the whole scene.
+ *  Each result: {ok, text, v: the measured value} (no v for an unknown goal or object). */
 function evaluate(level, st) {
   return level.goals.map((g) => {
     const s = g.object ? st.objects[g.object] : st, of = g.object ? ` of ${g.object}` : "";
     if (!s) return { ok: false, text: `unknown object ${g.object}` };
     if (g.type === "mass_outside") {
       const v = s.massOutside(g.radius_m);
-      return { ok: v >= g.fraction, text: `${pct(v)} of the mass${of} beyond ${g.radius_m} m (need ${pct(g.fraction)})` };
+      return { ok: v >= g.fraction, v, text: `${pct(v)} of the mass${of} beyond ${g.radius_m} m (need ${pct(g.fraction)})` };
     }
     if (g.type === "mass_inside") {
       const v = 1 - s.massOutside(g.radius_m);
-      return { ok: v >= g.fraction, text: `${pct(v)} of the mass${of} within ${g.radius_m} m (need ${pct(g.fraction)})` };
+      return { ok: v >= g.fraction, v, text: `${pct(v)} of the mass${of} within ${g.radius_m} m (need ${pct(g.fraction)})` };
     }
     if (g.type === "part_pieces") {
       const v = st.partPieces(g.kind, g.object);
-      return { ok: v >= g.n, text: `${v} ${g.kind} pieces${of} (need ${g.n})` };
+      return { ok: v >= g.n, v, text: `${v} ${g.kind} pieces${of} (need ${g.n})` };
     }
     if (g.type === "body_distance") {
       const v = st.bodyDistance(g.match, g.object);
-      return { ok: v >= g.distance_m, text: `${v.toFixed(2)} m for ${g.match}${of} (need ${g.distance_m} m)` };
+      return { ok: v >= g.distance_m, v, text: `${v.toFixed(2)} m for ${g.match}${of} (need ${g.distance_m} m)` };
     }
     if (g.type === "objects_cleared") {  // at least n objects each pushed `fraction` of their mass beyond radius_m
       const hit = Object.values(st.objects).filter((o) => o.massOutside(g.radius_m) >= g.fraction).length;
-      return { ok: hit >= g.n, text: `${hit} objects with ${pct(g.fraction)} of their mass beyond ${g.radius_m} m (need ${g.n})` };
+      return { ok: hit >= g.n, v: hit, text: `${hit} objects with ${pct(g.fraction)} of their mass beyond ${g.radius_m} m (need ${g.n})` };
     }
     return { ok: false, text: `unknown goal type ${g.type}` };
   });
@@ -397,7 +401,8 @@ async function main() {
   ui.ctype.innerHTML = CHARGE_TYPES.map((t) => `<option>${t}</option>`).join("");
   showYield();
   bindUi();
-  for (const install of [installCharges, installMove, installObjects, installLibrary, installKeys]) install(ctx);
+  // aim.js first: its click handler sees a missed click before charges.js's Inside handler takes it
+  for (const install of [installAim, installCharges, installMove, installObjects, installLibrary, installKeys, installFx, installProgress]) install(ctx);
   requestAnimationFrame(loop);
   await openSandbox(ui.asset.value);
 }
@@ -406,6 +411,9 @@ async function main() {
 const ctx = {
   G, view, ui, RAPIER, rules, message, setMode, run, build, reset, detonate, again, newSeed, clearCharges, openSandbox, openLevel, placeCharge, removeChargeAt, refreshAssets,
   on(event, fn) { listeners[event].push(fn); },
+  /** The level's goal results for run statistics `st` (G.sim.stats()): [{ok, text, v}] per goal (progress.js stars and
+   *  hints, goalviz.js ring colours). */
+  evaluate,
   /** Tell the other modules that the active tool changed (C / M): they refresh their hints. */
   toolChanged() { showHint(); emit("tool"); },
   /** fn(pointerEvent) -> true if it handled a left click on the canvas (then no charge is placed). */

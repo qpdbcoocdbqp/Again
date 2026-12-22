@@ -17,7 +17,6 @@ export function install(ctx) {
   function setPlacement(p) {
     placement = p;
     for (const b of segBtns) b.classList.toggle("on", b.dataset.place === p);
-    ghostAt(null);
   }
   for (const b of segBtns) b.onclick = () => setPlacement(b.dataset.place);
 
@@ -51,7 +50,6 @@ export function install(ctx) {
 
   window.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
-    setTimeout(() => { if (G.tool !== "charge") ghostAt(null); });  // after move.js handled the key: M hides the ghost
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyZ") {
       e.preventDefault();
       if (G.mode === "aim" && G.tool === "charge") undo();
@@ -89,33 +87,11 @@ export function install(ctx) {
     if (hit?.marker) ctx.removeChargeAt(G.markers.indexOf(hit.marker));
   });
 
-  // ------------------------------------------------------------ hover ghost: where a click would put the charge
-  const ghost = new THREE.Mesh(new THREE.SphereGeometry(0.025, 16, 12),
-    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, depthTest: false, depthWrite: false }));
-  ghost.renderOrder = 998;
-  ghost.visible = false;
-  view.scene.add(ghost);
-  function ghostAt(p, inside) {
-    ghost.visible = !!p;
-    if (!p) return;
-    ghost.position.fromArray(p);
-    ghost.material.color.set(inside ? 0xffb74d : 0xffffff);
-  }
-  let busy = 0;
-  canvas.addEventListener("pointermove", (e) => {
-    const now = performance.now();
-    if (e.buttons || G.mode !== "aim" || G.tool !== "charge" || now - busy < 80) { if (e.buttons || G.mode !== "aim" || G.tool !== "charge") ghostAt(null); return; }
-    const hit = placement === "inside" ? view.pickInside(e.clientX, e.clientY) : view.pick(e.clientX, e.clientY);
-    busy = performance.now();  // measured after the pick: a slow raycast on a huge mesh then throttles itself
-    ghostAt(hit && !hit.marker ? hit.world : null, placement === "inside");
-  });
-  canvas.addEventListener("pointerleave", () => ghostAt(null));
-  ctx.on("mode", () => ghostAt(null));
+  // The hover preview (ghost charge, reach, highlight) is in aim.js.
 
   // ------------------------------------------------------------ test hooks
   ctx.expose({
     undo,
-    ghostVisible: () => ghost.visible,
     setPlacement,
     placeAt: (x, y, opts = {}) => clickAt(x, y, !!opts.inside),
     /** Client coordinates of the world point of a chunk-local point (default: the chunk's centroid). */

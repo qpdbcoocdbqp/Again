@@ -1,6 +1,6 @@
 // Keyboard shortcuts and the F1 help / debug panel (the native version's key list: native/boom-app/src/main.rs `keys`, `hud`).
 //   Space detonate / replay   R again   N new seed   Backspace reset   T blast / shaped   [ ] yield   Del clear charges / remove object
-//   K inner colliders on / off   L library   F1 help   (C, M, I, Ctrl+Z, Esc: charges.js, move.js)
+//   K inner colliders on / off   L library   F1 help   (C, M, I, Ctrl+Z, Esc: charges.js, move.js; V sound: sound.js)
 import { CHARGE_TYPES } from "./scene.js";
 import { MAX_SETTLE_STEPS } from "./physics.js";
 
@@ -31,7 +31,7 @@ export function install(ctx) {
     if (help) {
       const limit = settleSteps >= MAX_SETTLE_STEPS ? " (hit its step limit: something is still moving)" : "";
       text += "\n\nSpace detonate / replay    R again (same seed)    N new seed    Backspace reset to before the explosion\n" +
-        "C charge tool    M move tool    L library    Del remove object (Move tool) / clear charges    K inner colliders on / off    F1 this help\n" +
+        "C charge tool    M move tool    L library    Del remove object (Move tool) / clear charges    K inner colliders on / off    V sound on / off    F1 this help\n" +
         "Charge tool: click an object to place a charge, click a charge (or its list entry) to remove it, right click too.\n" +
         "I surface / inside    T blast / shaped    [ ] yield (Shift: bigger steps)    Ctrl+Z undo    Del clear charges\n" +
         "Move tool: drag an object, Shift+drag turns / tips it, Esc or click the floor deselects, Ctrl+Z undoes a move.\n" +

@@ -129,7 +129,7 @@ plot_asset(d, meshes)
 ## Blender
 
 ```bash
-uv pip install --python ~/.venv/Scripts/python.exe bpy      # once; not a project dependency
+uv pip install bpy      # once; not a project dependency
 python -m app.boom.blender monitor_c01                                  # import boom/pieces.glb, check it, save boom/pieces.blend
 python -m app.boom.blender monitor_c01 --export out.glb                 # re-export through Blender and verify names / bounds
 python -m app.boom.blender --all

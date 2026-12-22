@@ -31,8 +31,8 @@ const QUIET_STEPS = 60;                 // steps: settling (total energy tiny) a
 // light pieces in flight carry too little of it next to a heavy body or a big blast. The speed alone (not the spin) is
 // the second test because 20 g shards lying flat on the floor keep spinning in place for ever (solver jitter) and
 // that would keep their whole contact group awake until the time limit. The step window covers the top of a toss.
-const K_BLAST = 20;                     // impulse scale: J = K * yield * projected area / (r^2 + R0^2)
-const R0 = 0.1;                         // m, softens the 1/r^2 peak at the charge
+export const K_BLAST = 20;                   // impulse scale: J = K * yield * projected area / (r^2 + R0^2)
+export const R0 = 0.1;                     // m, softens the 1/r^2 peak at the charge
 const V_MAX = 20;                       // m/s, cap on the speed a blast can give a piece (keeps debris in view)
 const AIR_DRAG = 0.1;
 const MIN_MASS = 0.02;                  // kg: lighter pieces are simulated this heavy (huge mass ratios make the solver
@@ -47,7 +47,7 @@ const FLOOR_SINK = 0.05;                // m: a body whose lowest point is deepe
 const WALL = 0.5;                       // m, half thickness of the floor, walls and ceiling (thick: fast debris cannot skip them)
 const SAFE_SPEED = 40, SAFE_SPIN = 120; // m/s, rad/s: hard limits that keep a solver blow-up from ruining a run
 const MAX_SPLIT = { glass: 24, other: 10 };  // most pieces one chunk breaks into
-const SHAPED_COS = Math.cos(Math.PI / 6), SHAPED_IN = 3, SHAPED_OUT = 0.15;  // shaped charge: 30 degree cone
+export const SHAPED_COS = Math.cos(Math.PI / 6), SHAPED_IN = 3, SHAPED_OUT = 0.15;  // shaped charge: 30 degree cone
 // Speed (m/s) a blast must give a chunk of each material kind to break it (glass breaks easily, rubber hardly).
 export const V_FRACTURE = { glass: 3, plastic: 8, other: 12, metal: 25, fabric: 30, rubber: 40 };
 

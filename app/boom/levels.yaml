@@ -7,6 +7,16 @@
 #   objects_cleared: at least `n` objects each end with `fraction` of their mass beyond `radius_m` from their own start
 # mass_outside, mass_inside, part_pieces and body_distance take an optional `object` (an object id): then only that
 # object counts. A scene may give its `room` ({size_m: [x, z], height_m}); otherwise the default room is used.
+#
+# Stars (web/progress.js): clearing the goals earns 1 star; `stars:` lists extra criteria, each worth one more star
+# when the goals are met too (each is checked on its own, so 3 stars = both extras in the same run). Each entry has an
+# optional `text` (shown to the player; give it for `goal`) and one of:
+#   charges_at_most: n     at most n charges used
+#   yield_at_most: y       the yields of all charges add up to at most y
+#   score_at_least: s      the run's score is at least s
+#   goal: {...}            any goal above (same fields), e.g. a stricter version of the level's goal
+# Entries without one of these are skipped (the level still works, with one star fewer). Optional `hint:` is a tip shown
+# after two failed tries. Keep hints true: check them by playing (the solutions noted below are deterministic).
 - id: clear_out
   title: Clear the room
   text: Push at least 80% of the monitor's mass more than 1.5 m away with at most 2 charges.
@@ -18,6 +28,11 @@
       - {id: tv1, asset: monitor_c01, pose: {pos: [0, 0, 0], yaw: 0}}
   goals:
     - {type: mass_outside, radius_m: 1.5, fraction: 0.8}
+  # one 2.0 charge on a good spot scores 2000-2700; 2800 took two 2.0 charges (tv1 c0 + c10: 2926, c4 + c8: 2953)
+  stars:
+    - {score_at_least: 2000}
+    - {score_at_least: 2800}
+  hint: More yield is not always better here; a 1.0 charge can clear more than a 2.0 one. Try other spots.
 
 - id: glass_only
   title: Shatter the screen
@@ -30,6 +45,11 @@
       - {id: tv1, asset: monitor_c01, pose: {pos: [0, 0, 0], yaw: 0}}
   goals:
     - {type: part_pieces, kind: glass, n: 12}
+  # blast 0.15 clears on some spots (c0, c14); 18 shards only came from a shaped charge on the screen (c0, also at 0.1)
+  stars:
+    - {yield_at_most: 0.15}
+    - {text: 18 glass shards, goal: {type: part_pieces, kind: glass, n: 18}}
+  hint: Try a shaped charge (T) right on the screen; it drives the blast into the glass.
 
 - id: runaway_wheel
   title: Runaway piece
@@ -42,6 +62,11 @@
       - {id: pole1, asset: misc_pole_bamboo_a01, pose: {pos: [0, 0, 0], yaw: 0}}
   goals:
     - {type: body_distance, match: "/pole_", distance_m: 3}
+  # 0.2 at the middle throws a piece 3.1 m; 7 m with 0.2 needs the right spot (near one end: 7.4 m)
+  stars:
+    - {yield_at_most: 0.2}
+    - {text: A piece 7 m away, goal: {type: body_distance, match: "/pole_", distance_m: 7}}
+  hint: A light charge is enough (0.2 throws a piece 3 m). Where along the pole you place it changes the distance a lot.
 
 # Multi-object levels
 - id: chain_reaction
@@ -58,6 +83,11 @@
       - {id: tv2, asset: monitor_c01, pose: {pos: [0.9, 0, 0], yaw: 180}}
   goals:
     - {type: objects_cleared, radius_m: 0.5, fraction: 0.35, n: 3}
+  # the pole at 2.0 scores ~830 but moves each monitor only 53%; a 1.5 charge on tv2 (c12, c16) moves all >= 76%, 850+
+  stars:
+    - {score_at_least: 800}
+    - {text: Every object 70% moved, goal: {type: objects_cleared, radius_m: 0.5, fraction: 0.7, n: 3}}
+  hint: The blast has to reach all three. A charge on the middle pole needs about 1.0 or more; a strong one on a monitor works too.
 
 - id: surgical
   title: Surgical strike
@@ -73,3 +103,8 @@
   goals:
     - {type: part_pieces, kind: glass, n: 10, object: tv2}
     - {type: mass_inside, radius_m: 0.5, fraction: 0.9, object: tv1}
+  # 0.3 on tv2 clears and keeps all of tv1; 600 with tv1 untouched came from tv2 c0 at 0.4 (662)
+  stars:
+    - {text: tv1 untouched (99% stays), goal: {type: mass_inside, radius_m: 0.5, fraction: 0.99, object: tv1}}
+    - {score_at_least: 600}
+  hint: A small charge (about 0.3) breaks the screen of tv2; stronger ones knock tv1 over.
