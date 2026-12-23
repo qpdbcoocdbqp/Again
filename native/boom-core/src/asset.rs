@@ -1,5 +1,7 @@
 //! Asset data: `boom/physics.json` + `boom/pieces.glb` (one mesh node per chunk), as the web game loads them
-//! (app/boom/web/assets.js).
+//! (app/boom/web/assets.js). pieces.glb is read with `glb::read`: node transforms are applied, and each chunk keeps
+//! its material (`Chunk::look`), UVs (`Geom::uv`) and base-colour texture (`Asset::textures`).
+use crate::glb::{self, Look, Texture};
 use crate::geom::{hull_points, measure, Geom, Measure, MIN_COLLIDER_THICKNESS};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -77,6 +79,8 @@ pub struct Chunk {
     pub geom: Geom,
     pub m: Measure,
     pub hull: Vec<[f32; 3]>,
+    /// The chunk's glTF material in pieces.glb (`None`: it has none); its texture indexes `Asset::textures`.
+    pub look: Option<Look>,
 }
 
 pub struct Asset {
@@ -85,6 +89,24 @@ pub struct Asset {
     pub chunks: HashMap<String, Chunk>,
     /// Which colliders of each body are covered (see `cover`), worked out when first asked for.
     pub covered: std::sync::Mutex<HashMap<usize, Vec<bool>>>,
+    /// Base-colour textures of the chunks' looks (`Look::texture`), decoded to RGBA8.
+    pub textures: Vec<Texture>,
+}
+
+/// Append `b` to `a`. UVs stay per vertex: when only one side has them, the other side's vertices get (0, 0).
+pub(crate) fn append(a: &mut Geom, b: &Geom) {
+    let (na, base) = (a.vertex_count(), a.vertex_count() as u32);
+    if b.has_uv() && !a.has_uv() {
+        a.uv = vec![0.0; 2 * na];
+    }
+    a.pos.extend_from_slice(&b.pos);
+    a.nrm.extend_from_slice(&b.nrm);
+    a.idx.extend(b.idx.iter().map(|i| i + base));
+    if b.has_uv() {
+        a.uv.extend_from_slice(&b.uv);
+    } else if a.has_uv() {
+        a.uv.resize(2 * a.vertex_count(), 0.0);
+    }
 }
 
 impl Asset {
@@ -93,35 +115,34 @@ impl Asset {
         let name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("?").to_string();
         let text = std::fs::read_to_string(dir.join("boom/physics.json")).map_err(|e| format!("{name}: {e}"))?;
         let physics: Physics = serde_json::from_str(&text).map_err(|e| format!("{name}: physics.json: {e}"))?;
-        let (doc, buffers, _) = gltf::import(dir.join("boom/pieces.glb")).map_err(|e| format!("{name}: pieces.glb: {e}"))?;
-        // mesh-local vertex positions, like three.js geometry attributes (node transforms are not applied)
-        let mut meshes: HashMap<String, Geom> = HashMap::new();
-        for node in doc.nodes() {
-            let (Some(mesh), Some(nm)) = (node.mesh(), node.name()) else { continue };
-            let mut g = Geom::default();
-            for prim in mesh.primitives() {
-                let r = prim.reader(|b| Some(&buffers[b.index()]));
-                let base = (g.pos.len() / 3) as u32;
-                let pos: Vec<[f32; 3]> = r.read_positions().map(|p| p.collect()).unwrap_or_default();
-                let nrm: Vec<[f32; 3]> = r.read_normals().map(|n| n.collect()).unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; pos.len()]);
-                let idx: Vec<u32> = match r.read_indices() {
-                    Some(i) => i.into_u32().map(|i| i + base).collect(),
-                    None => (0..pos.len() as u32).map(|i| i + base).collect(),
-                };
-                g.pos.extend(pos.iter().flatten());
-                g.nrm.extend(nrm.iter().flatten());
-                g.idx.extend(idx);
+        let scene = glb::read(&dir.join("boom/pieces.glb")).map_err(|e| format!("{name}: pieces.glb: {e}"))?;
+        // world-space geometry of each named mesh node (today's pieces.glb nodes have identity transforms); a node's
+        // primitives are concatenated and its look is that of the first primitive with a material
+        let mut meshes: HashMap<String, (Geom, Option<Look>)> = HashMap::new();
+        let mut by_node: Vec<(usize, Geom, Option<Look>)> = Vec::new();
+        for p in &scene.prims {
+            if by_node.last().is_none_or(|(n, _, _)| *n != p.node) {
+                by_node.push((p.node, Geom::default(), None));
             }
-            meshes.insert(nm.to_string(), g);
+            let (_, g, look) = by_node.last_mut().unwrap();
+            if look.is_none() {
+                *look = p.material.map(|m| scene.materials[m].look.clone());
+            }
+            append(g, &p.geom);
+        }
+        for (n, g, look) in by_node {
+            if let Some(nm) = &scene.nodes[n].name {
+                meshes.insert(nm.clone(), (g, look));
+            }
         }
         let mut chunks = HashMap::new();
         for rec in &physics.chunks {
-            let geom = meshes.remove(&rec.node).ok_or_else(|| format!("{name}: chunk {} is missing from pieces.glb", rec.node))?;
+            let (geom, look) = meshes.remove(&rec.node).ok_or_else(|| format!("{name}: chunk {} is missing from pieces.glb", rec.node))?;
             let m = measure(&geom);
             let part = &physics.parts[rec.part];
             let hull = hull_points(&geom, &m, part.shell_m.max(MIN_COLLIDER_THICKNESS));
-            chunks.insert(rec.node.clone(), Chunk { rec: rec.clone(), geom, m, hull });
+            chunks.insert(rec.node.clone(), Chunk { rec: rec.clone(), geom, m, hull, look });
         }
-        Ok(Asset { name, physics, chunks, covered: Default::default() })
+        Ok(Asset { name, physics, chunks, covered: Default::default(), textures: scene.textures })
     }
 }

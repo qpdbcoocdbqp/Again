@@ -17,7 +17,7 @@ pub struct Row {
     pub download_bytes: u64,
 }
 
-/// What `data/<name>` holds.
+/// What `data/<name>` holds (a downloaded SimReady asset or one imported from a glb).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Local {
     Absent,
@@ -53,19 +53,24 @@ pub fn in_catalog(db: &Path, name: &str) -> bool {
     matches!(query(db, name, 50, 0), Ok(Some((_, rows))) if rows.iter().any(|r| r.name == name))
 }
 
-fn safe_name(name: &str) -> bool {
+/// Marker of an asset made by `boom-sim import` (prepare::import) from a glb: such a folder has no SimReady files.
+pub const IMPORT_MARKER: &str = ".metadata/boom.import.json";
+
+/// A name that can be a folder of data/: ASCII letters, digits, `_` and `-`.
+pub fn safe_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 pub fn local_state(data: &Path, name: &str) -> Local {
     let dir = data.join(name);
-    if !safe_name(name) || !dir.join(".metadata/com.nvidia.simready.root_usds.json").exists() {
+    if !safe_name(name) || !(dir.join(".metadata/com.nvidia.simready.root_usds.json").exists() || dir.join(IMPORT_MARKER).exists()) {
         return Local::Absent;
     }
     if dir.join("boom/physics.json").exists() && dir.join("boom/pieces.glb").exists() { Local::Ready } else { Local::Partial }
 }
 
-/// Downloaded assets (folders with the SimReady root-USD metadata), by name, and what each is.
+/// Downloaded assets (folders with the SimReady root-USD metadata) and imported ones (`IMPORT_MARKER`), by name, and
+/// what each is.
 pub fn local_assets(data: &Path) -> Vec<(String, Local)> {
     let Ok(rd) = std::fs::read_dir(data) else { return vec![] };
     let mut v: Vec<(String, Local)> = rd.flatten().filter(|e| e.path().is_dir())
@@ -390,6 +395,22 @@ mod tests {
         assert!(delete_asset(&tmp, "other").is_err() && tmp.join("other").exists());
         delete_asset(&tmp, "x_a01").unwrap();
         assert!(!a.exists() && local_assets(&tmp).is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn an_imported_asset_is_listed_and_ready() {
+        let tmp = std::env::temp_dir().join(format!("boom_lib_import_{}", std::process::id()));
+        let a = tmp.join("imp_a");
+        std::fs::create_dir_all(a.join("boom")).unwrap();
+        std::fs::create_dir_all(a.join(".metadata")).unwrap();
+        assert!(local_assets(&tmp).is_empty(), "no marker: not an asset");
+        std::fs::write(a.join(IMPORT_MARKER), "{}").unwrap();
+        assert_eq!(local_assets(&tmp), vec![("imp_a".to_string(), Local::Partial)]);
+        std::fs::write(a.join("boom/physics.json"), "{}").unwrap();
+        std::fs::write(a.join("boom/pieces.glb"), "").unwrap();
+        assert_eq!(local_state(&tmp, "imp_a"), Local::Ready);
+        delete_asset(&tmp, "imp_a").unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

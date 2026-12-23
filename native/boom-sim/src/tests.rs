@@ -175,3 +175,37 @@ fn detonation_repeats_exactly_from_the_settled_scene() {
     let r = ok(&mut s, json!({"cmd": "op", "op": "mount", "object": "obj1", "to": "floor"}));
     assert_eq!(r["state"], st);
 }
+
+#[test]
+fn an_imported_blender_glb_plays() {
+    // `boom-sim import` of the Blender fixture scene into a fresh data dir, then a scene with it, detonated once
+    let data = std::env::temp_dir().join(format!("boom-sim-import-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../boom-core/tests/fixtures/scene.glb");
+    let args: Vec<String> = [src.to_str().unwrap(), "--name", "blender_scene", "--data", data.to_str().unwrap()].map(String::from).to_vec();
+    let (file, name, dir) = import_args(&args).unwrap();
+    let line = import(&file, &name, &dir).unwrap();
+    assert!(line.starts_with("blender_scene: 8 chunks (7 closed, 1 with <4 triangles), 5 bodies, 0 joints"), "{line}");
+    assert!(import_args(&args[..1]).unwrap_err().contains("--name"));
+    assert!(import(&file, "../evil", &dir).unwrap_err().contains("safe"));
+    assert_eq!(boom_core::library::local_assets(&data), vec![("blender_scene".to_string(), boom_core::library::Local::Ready)]);
+
+    let mut s = Session::new(data.clone());
+    let r = ok(&mut s, json!({"cmd": "open", "settle": true,
+        "scene": {"seed": 3, "objects": [{"id": "o1", "asset": "blender_scene", "pose": {"pos": [0.0, 0.0, 0.0]}}]}}));
+    let bodies0 = r["state"]["bodies"].as_array().unwrap().len();
+    assert_eq!(bodies0, 5);
+    let crate_chunk = s.assets["blender_scene"].physics.chunks.iter()
+        .find(|c| s.assets["blender_scene"].physics.parts[c.part].name == "Crate").unwrap().node.clone();
+    let ch = s.world.as_ref().unwrap().settled.charge_at("o1", &crate_chunk, "blast", 1.0);
+    let charges = json!([{"object": ch.object, "chunk": ch.chunk, "point": ch.point, "normal": ch.normal, "type": ch.kind, "yield": ch.yld}]);
+    let out = data.join("_out");
+    let r = ok(&mut s, json!({"cmd": "detonate", "seed": 1, "charges": charges, "out": out.to_str().unwrap()}));
+    let result: Value = serde_json::from_slice(&std::fs::read(out.join("result.json")).unwrap()).unwrap();
+    assert_eq!(result["detonated"], true);
+    assert!(r["steps"].as_u64().unwrap() > 10);
+    let bodies = result["bodies"].as_array().unwrap().len();
+    println!("imported scene: {} steps, {bodies0} -> {bodies} bodies", r["steps"]);
+    assert!(bodies > bodies0, "the blast broke something off: {bodies0} -> {bodies} bodies");
+    std::fs::remove_dir_all(&data).ok();
+}

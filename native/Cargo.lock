@@ -1907,6 +1907,7 @@ name = "boom-core"
 version = "0.1.0"
 dependencies = [
  "gltf",
+ "image",
  "rapier3d",
  "rusqlite",
  "serde",

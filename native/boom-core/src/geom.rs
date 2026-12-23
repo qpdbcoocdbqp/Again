@@ -3,12 +3,14 @@
 /// Minimum collider thickness for thin shells (see fracture.js).
 pub const MIN_COLLIDER_THICKNESS: f32 = 0.008;
 
-/// Indexed triangle mesh: xyz per vertex, normals, 3 indices per triangle.
-#[derive(Default, Clone)]
+/// Indexed triangle mesh: xyz per vertex, normals, 3 indices per triangle, and optionally texture coordinates.
+#[derive(Default, Clone, Debug)]
 pub struct Geom {
     pub pos: Vec<f32>,
     pub nrm: Vec<f32>,
     pub idx: Vec<u32>,
+    /// glTF TEXCOORD (u, v) per vertex, or empty when the mesh has none.
+    pub uv: Vec<f32>,
 }
 
 impl Geom {
@@ -17,6 +19,9 @@ impl Geom {
     }
     pub fn normal(&self, i: usize) -> [f32; 3] {
         [self.nrm[3 * i], self.nrm[3 * i + 1], self.nrm[3 * i + 2]]
+    }
+    pub fn has_uv(&self) -> bool {
+        !self.uv.is_empty()
     }
     pub fn vertex_count(&self) -> usize {
         self.pos.len() / 3

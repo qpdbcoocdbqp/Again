@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-gltf = "1.4.1"
+gltf = { version = "1.4.1", features = ["extras", "KHR_materials_transmission", "KHR_materials_emissive_strength"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 rapier3d = { version = "0.36.1", features = ["enhanced-determinism", "parallel"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }

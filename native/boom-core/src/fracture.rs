@@ -27,7 +27,8 @@ pub fn rng_for(seed: u32, key: &str) -> Rng {
     Rng(hash_string(key, hash_string(&seed.to_string(), 0x811c9dc5)))
 }
 
-type V6 = [f32; 6];
+/// A clipped vertex: position, normal, UV (zero when the mesh has none); clipping interpolates all of them.
+type V8 = [f32; 8];
 
 fn sample_seeds(g: &Geom, blast: [f32; 3], k: usize, rng: &mut Rng, m: &Measure) -> Vec<[f32; 3]> {
     let nt = g.idx.len() / 3;
@@ -76,7 +77,7 @@ fn nearest(seeds: &[[f32; 3]], p: &[f32]) -> usize {
 }
 
 /// Part of polygon `poly` inside Voronoi cell `c` (Sutherland-Hodgman against the bisector planes).
-fn clip_to_cell(poly: &[V6], c: usize, seeds: &[[f32; 3]]) -> Vec<V6> {
+fn clip_to_cell(poly: &[V8], c: usize, seeds: &[[f32; 3]]) -> Vec<V8> {
     let sc = seeds[c];
     let sc2 = sc[0] * sc[0] + sc[1] * sc[1] + sc[2] * sc[2];
     let mut out = poly.to_vec();
@@ -89,7 +90,7 @@ fn clip_to_cell(poly: &[V6], c: usize, seeds: &[[f32; 3]]) -> Vec<V6> {
         }
         let d = [sj[0] - sc[0], sj[1] - sc[1], sj[2] - sc[2]];
         let off = (sj[0] * sj[0] + sj[1] * sj[1] + sj[2] * sj[2] - sc2) / 2.0;
-        let f = |v: &V6| v[0] * d[0] + v[1] * d[1] + v[2] * d[2] - off;
+        let f = |v: &V8| v[0] * d[0] + v[1] * d[1] + v[2] * d[2] - off;
         let inp = std::mem::take(&mut out);
         for i in 0..inp.len() {
             let (cur, prev) = (inp[i], inp[(i + inp.len() - 1) % inp.len()]);
@@ -106,27 +107,28 @@ fn clip_to_cell(poly: &[V6], c: usize, seeds: &[[f32; 3]]) -> Vec<V6> {
     if out.len() >= 3 { out } else { Vec::new() }
 }
 
-fn push_vert(g: &mut Geom, v: &V6) {
+fn push_vert(g: &mut Geom, v: &V8, uv: bool) {
     let l = (v[3] * v[3] + v[4] * v[4] + v[5] * v[5]).sqrt();
     let l = if l > 0.0 { l } else { 1.0 };
     g.idx.push((g.pos.len() / 3) as u32);
     g.pos.extend_from_slice(&v[..3]);
     g.nrm.extend_from_slice(&[v[3] / l, v[4] / l, v[5] / l]);
+    if uv {
+        g.uv.extend_from_slice(&v[6..]);
+    }
 }
 
 fn merged(gs: &[(Geom, Measure)]) -> (Geom, Measure) {
     let mut g = Geom::default();
     for (x, _) in gs {
-        let base = (g.pos.len() / 3) as u32;
-        g.pos.extend_from_slice(&x.pos);
-        g.nrm.extend_from_slice(&x.nrm);
-        g.idx.extend(x.idx.iter().map(|i| i + base));
+        crate::asset::append(&mut g, x);
     }
     let m = measure(&g);
     (g, m)
 }
 
 /// Split `g` into up to `k` pieces around local point `blast`; shards under 2% of the area join the nearest large piece.
+/// The pieces keep `g`'s UVs (interpolated where a triangle is cut) when it has them.
 pub fn fracture(g: &Geom, blast: [f32; 3], k: usize, rng: &mut Rng) -> Vec<(Geom, Measure)> {
     let m = measure(g);
     let seeds = sample_seeds(g, blast, k, rng, &m);
@@ -134,24 +136,26 @@ pub fn fracture(g: &Geom, blast: [f32; 3], k: usize, rng: &mut Rng) -> Vec<(Geom
         return vec![(g.clone(), m)];
     }
     let mut cells: Vec<Geom> = vec![Geom::default(); seeds.len()];
+    let uv = g.has_uv();
     for t in g.idx.chunks_exact(3) {
-        let tri: [V6; 3] = std::array::from_fn(|i| {
+        let tri: [V8; 3] = std::array::from_fn(|i| {
             let (p, n) = (g.vertex(t[i] as usize), g.normal(t[i] as usize));
-            [p[0], p[1], p[2], n[0], n[1], n[2]]
+            let (u, v) = if uv { (g.uv[2 * t[i] as usize], g.uv[2 * t[i] as usize + 1]) } else { (0.0, 0.0) };
+            [p[0], p[1], p[2], n[0], n[1], n[2], u, v]
         });
         let cs: [usize; 3] = std::array::from_fn(|i| nearest(&seeds, &tri[i]));
         if cs[0] == cs[1] && cs[1] == cs[2] {
             for v in &tri {
-                push_vert(&mut cells[cs[0]], v);
+                push_vert(&mut cells[cs[0]], v, uv);
             }
             continue;
         }
         for (c, cell) in cells.iter_mut().enumerate() {
             let poly = clip_to_cell(&tri, c, &seeds);
             for i in 1..poly.len().saturating_sub(1) {
-                push_vert(cell, &poly[0]);
-                push_vert(cell, &poly[i]);
-                push_vert(cell, &poly[i + 1]);
+                push_vert(cell, &poly[0], uv);
+                push_vert(cell, &poly[i], uv);
+                push_vert(cell, &poly[i + 1], uv);
             }
         }
     }
@@ -188,5 +192,47 @@ mod tests {
         assert_eq!(r.next(), 0.6270739405881613);
         assert_eq!(r.next(), 0.002735721180215478);
         assert_eq!(rng_for(42, "tv1").next(), 0.7306583072058856);  // rngFor(42, 'tv1')()
+    }
+
+    /// A flat grid in the xz plane with u = x, v = z: any point of it, cut or not, must keep that mapping.
+    fn uv_grid(n: usize) -> Geom {
+        let mut g = Geom::default();
+        for j in 0..=n {
+            for i in 0..=n {
+                let (x, z) = (i as f32 / n as f32, j as f32 / n as f32);
+                g.pos.extend([x, 0.0, z]);
+                g.nrm.extend([0.0, 1.0, 0.0]);
+                g.uv.extend([x, z]);
+            }
+        }
+        let w = (n + 1) as u32;
+        for j in 0..n as u32 {
+            for i in 0..n as u32 {
+                let a = j * w + i;
+                g.idx.extend([a, a + w, a + 1, a + 1, a + w, a + w + 1]);
+            }
+        }
+        g
+    }
+
+    #[test]
+    fn fracture_keeps_uvs() {
+        let g = uv_grid(6);
+        let pieces = fracture(&g, [0.5, 0.0, 0.5], 8, &mut rng_for(3, "uv"));
+        assert!(pieces.len() > 2, "{} pieces", pieces.len());
+        let mut cut = 0;
+        for (p, _) in &pieces {
+            assert_eq!(p.uv.len(), 2 * p.vertex_count());
+            for i in 0..p.vertex_count() {
+                let v = p.vertex(i);
+                assert!((p.uv[2 * i] - v[0]).abs() < 1e-5 && (p.uv[2 * i + 1] - v[2]).abs() < 1e-5, "uv of {v:?}");
+                let on_grid = |x: f32| ((x * 6.0) - (x * 6.0).round()).abs() < 1e-4;
+                cut += usize::from(!on_grid(v[0]) || !on_grid(v[2]));
+            }
+        }
+        assert!(cut > 0, "some vertices are new cut points");
+        let mut plain = g.clone();
+        plain.uv.clear();
+        assert!(fracture(&plain, [0.5, 0.0, 0.5], 8, &mut rng_for(3, "uv")).iter().all(|(p, _)| p.uv.is_empty()));
     }
 }
