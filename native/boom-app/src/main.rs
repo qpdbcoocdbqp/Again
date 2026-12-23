@@ -30,6 +30,7 @@ mod libui;
 mod look;
 mod materials;
 mod movetool;
+mod sound;
 use bevy::render::settings::{PowerPreference, RenderCreation, WgpuSettings};
 use bevy::render::RenderPlugin;
 use bevy::winit::{UpdateMode, WinitSettings};
@@ -490,6 +491,7 @@ fn main() {
         .insert_resource(game)
         .insert_resource(library)
         .add_plugins(import::ImportPlugin) // after the Game resource: drop a .glb on the window, Library > Import glb...
+        .add_plugins(sound::SoundPlugin)
         .add_systems(Startup, setup)
         .add_systems(PreUpdate, drive.after(bevy::input::InputSystems).run_if(|| std::env::var_os("BOOM_DRIVE").is_some()))
         .add_systems(Update, (
