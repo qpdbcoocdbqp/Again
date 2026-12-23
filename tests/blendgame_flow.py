@@ -122,6 +122,8 @@ def main():
     assert bpy.ops.boom.new_seed() == {"FINISHED"} and sc.boom_seed == game.S.spec["seed"] == seed + 1
     assert bpy.ops.boom.reset() == {"FINISHED"} and game.S.mode == "aim"
     assert bpy.ops.boom.undo() == {"FINISHED"} and not game.S.charges
+    sc.boom_level, sc.boom_asset = "sandbox", "misc_pole_bamboo_a01"
+    assert bpy.ops.boom.open() == {"FINISHED"} and game.S.level is None and "obj1/c0" in game.pieces_by_id()
     blendgame.unregister()
     print("ok operators")
 

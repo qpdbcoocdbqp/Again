@@ -12,6 +12,7 @@ _items: dict[
 ] = {}  # EnumProperty item callbacks must keep their lists alive (Blender reads raw strings)
 _levels: list[dict] | None = None
 YIELD_STEP = 0.05
+SANDBOX_ID = "sandbox"  # Blender refuses an empty enum identifier
 KEYS = (
     "Click: place / remove charge · Space detonate · R again · N new seed · Backspace reset · Ctrl+Z undo · "
     "Del clear · I inside · T blast/shaped · [ ] yield · Esc stop"
@@ -38,7 +39,7 @@ def _level_items(self, context):
     except engine.EngineError as e:
         lv = []
         print(f"boom: {e}")
-    _items["levels"] = [("", "Sandbox", "Free play with one object")] + [
+    _items["levels"] = [(SANDBOX_ID, "Sandbox", "Free play with one object")] + [
         (l["id"], f"{i + 1}. {l['title']}", l["text"]) for i, l in enumerate(lv)
     ]
     return _items["levels"]
@@ -123,7 +124,23 @@ class BOOM_OT_open(bpy.types.Operator):
         except engine.EngineError as e:
             _report(self, str(e), "ERROR")
             return {"CANCELLED"}
+        frame_views(context.screen)
         return {"FINISHED"}
+
+
+def frame_views(screen):
+    """Point every 3D view of `screen` at the scene from the game camera's angle (the default view is a speck)."""
+    if screen is None or game.S.view is None:
+        return
+    target, eye = game.S.view
+    for area in screen.areas:
+        if area.type == "VIEW_3D":
+            rv3d = area.spaces.active.region_3d
+            rv3d.view_perspective = "PERSP"
+            rv3d.view_location = target
+            rv3d.view_rotation = (target - eye).to_track_quat("-Z", "Y")
+            rv3d.view_distance = (eye - target).length
+            area.tag_redraw()
 
 
 def _simple(idname, label, fn, description, needs=("aim", "done")):
@@ -320,7 +337,7 @@ class BOOM_PT_panel(bpy.types.Panel):
         sc, S, lay = context.scene, game.S, self.layout
         col = lay.column(align=True)
         col.prop(sc, "boom_level")
-        if not sc.boom_level:
+        if sc.boom_level == SANDBOX_ID:
             col.prop(sc, "boom_asset")
         col.prop(sc, "boom_inner")
         col.operator("boom.open", icon="FILE_REFRESH")

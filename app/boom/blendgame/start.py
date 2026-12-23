@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
 import bpy
 
 from app.boom import blendgame
-from app.boom.blendgame import engine, game
+from app.boom.blendgame import engine, game, ui
 
 
 def main():
@@ -34,6 +34,7 @@ def main():
         if area.type == "VIEW_3D":
             area.spaces.active.show_region_ui = True
             area.spaces.active.shading.type = "MATERIAL"
+    ui.frame_views(bpy.context.screen)
 
 
 main()

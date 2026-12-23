@@ -3,8 +3,11 @@ Needs native/target/release/boom-sim (cargo build --release -p boom-sim in nativ
 also needs bpy. Skipped otherwise. Run: python -m tests.test_blendgame  (also pytest-compatible)."""
 
 import importlib.util
+import os
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 import numpy as np
 
@@ -95,6 +98,30 @@ def test_blender_flow():
     assert r.returncode == 0 and "ALL OK" in r.stdout, (
         r.stdout[-3000:] + r.stderr[-3000:]
     )
+
+
+def blender_app() -> Path | None:
+    """$BLENDER, else the default Windows install of Blender 5.x."""
+    if os.environ.get("BLENDER"):
+        return Path(os.environ["BLENDER"])
+    found = sorted(Path("C:/Program Files/Blender Foundation").glob("Blender 5.*/blender.exe"))
+    return found[-1] if found else None
+
+
+def test_blender_window():
+    """Real window: clicks in the viewport and on the sidebar, the game keys, the sandbox (tests/blendgame_gui.py)."""
+    if not ready():
+        return
+    app = blender_app()
+    if app is None or not app.is_file():
+        print("skipped: no Blender app (set BLENDER to blender.exe)")
+        return
+    with tempfile.TemporaryDirectory() as out:
+        r = subprocess.run([str(app), "--enable-event-simulate", "--factory-startup", "-p", "0", "0", "1600", "900",
+                            "--python", "app/boom/blendgame/start.py", "--python", "tests/blendgame_gui.py"],
+                           capture_output=True, text=True, timeout=600, check=False, cwd=ROOT, env={**os.environ, "BOOM_GUI_OUT": out})
+        log = (Path(out) / "gui_log.txt").read_text(encoding="utf-8") if (Path(out) / "gui_log.txt").exists() else ""
+    assert log.rstrip().endswith("DONE") and "FAIL" not in log, log + r.stdout[-2000:] + r.stderr[-2000:]
 
 
 if __name__ == "__main__":

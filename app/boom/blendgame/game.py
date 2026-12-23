@@ -47,6 +47,8 @@ class State:
     report: list = field(default_factory=list)  # lines of the result card
     failed: dict = field(default_factory=dict)  # level id -> failed tries
     meshes: dict = field(default_factory=dict)  # asset -> {node: bpy mesh}
+    view: tuple | None = None  # (target, eye) of the game camera, Blender frame
+    stats: object = None
 
 
 S = State()
@@ -283,6 +285,7 @@ def _camera_and_light(spec):
     )  # Blender frame
     target = Vector((c[0], -c[2], c[1]))
     co.location = eye
+    S.view = (target, eye)
     co.rotation_euler = (target - eye).to_track_quat("-Z", "Y").to_euler()
     bpy.context.scene.camera = co
     sun = bpy.data.lights.new("boom:sun", "SUN")
