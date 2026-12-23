@@ -24,6 +24,7 @@ use bevy::ui::RelativeCursorPosition;
 use bevy::window::{CursorIcon, PrimaryWindow, SystemCursorIcon};
 mod libui;
 mod movetool;
+mod sound;
 use bevy::render::settings::{PowerPreference, RenderCreation, WgpuSettings};
 use bevy::render::RenderPlugin;
 use bevy::winit::{UpdateMode, WinitSettings};
@@ -463,6 +464,7 @@ fn main() {
         .insert_resource(ClearColor(SKY))
         .insert_resource(game)
         .insert_resource(library)
+        .add_plugins(sound::SoundPlugin)
         .add_systems(Startup, setup)
         .add_systems(PreUpdate, drive.after(bevy::input::InputSystems).run_if(|| std::env::var_os("BOOM_DRIVE").is_some()))
         .add_systems(Update, (
