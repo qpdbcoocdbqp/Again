@@ -87,6 +87,9 @@ def pose(oid):
 def steps():
     win, area, _, side = ctx()
     sp = area.spaces.active
+    # start.py alone must have shown the game: the sidebar open on the Boom tab
+    check(sp.show_region_ui and side.active_panel_category == "Boom" and side.width > 1,
+          f"start.py opened the Boom sidebar (shown {sp.show_region_ui}, tab {side.active_panel_category!r}, width {side.width})")
     sp.show_region_ui = True
     sp.shading.type = "SOLID"
     side.active_panel_category = "Boom"
