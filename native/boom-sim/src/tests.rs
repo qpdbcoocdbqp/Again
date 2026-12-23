@@ -1,10 +1,18 @@
 //! `boom-sim serve` driven through `Session` (no subprocess), on the assets in the repository's data/.
 use super::*;
 
-/// The repository's data/, if the test assets are there.
+/// The repository's data/ if the test assets are there, else the main checkout's when this is a git worktree (`.git`
+/// is then a file `gitdir: <main>/.git/worktrees/<name>`; data/ is not in git).
 fn data_dir() -> Option<PathBuf> {
-    let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-    (d.join("monitor_c01/boom/physics.json").is_file() && d.join("misc_pole_bamboo_a01/boom/physics.json").is_file()).then_some(d)
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut cands = vec![root.join("data")];
+    if let Ok(s) = std::fs::read_to_string(root.join(".git"))
+        && let Some(gitdir) = s.trim().strip_prefix("gitdir:")
+        && let Some(main_git) = Path::new(gitdir.trim()).ancestors().find(|a| a.file_name().is_some_and(|n| n == ".git"))
+    {
+        cands.push(main_git.parent().unwrap().join("data"));
+    }
+    cands.into_iter().find(|d| d.join("monitor_c01/boom/physics.json").is_file() && d.join("misc_pole_bamboo_a01/boom/physics.json").is_file())
 }
 
 macro_rules! data_or_skip {
@@ -163,14 +171,20 @@ fn detonation_repeats_exactly_from_the_settled_scene() {
         assert_eq!(result["detonated"], true);
         let frames = std::fs::read(out.join("frames.bin")).unwrap();
         assert_eq!(frames.len() as u64, steps * result["bodies"].as_array().unwrap().len() as u64 * 7 * 4);
-        frames
+        // c0 is a closed chunk: its fragments are closed solids, their cap faces last
+        let pieces = result["pieces"].as_array().unwrap();
+        let caps: Vec<u64> = pieces.iter().filter(|p| p["chunk"] == "c0" && !p["fragment"].is_null())
+            .map(|p| p["fragment"]["inner"].as_u64().unwrap()).collect();
+        assert!(!caps.is_empty() && caps.iter().all(|&n| n > 0), "fragments of c0 have caps: {caps:?}");
+        let mesh = [std::fs::read(out.join("fragments.bin")).unwrap(), std::fs::read(out.join("indices.bin")).unwrap()];
+        (frames, mesh)
     };
     let a = run(&mut s, 1, "a");
     let b = run(&mut s, 1, "b");
     let c = run(&mut s, 2, "c");
     std::fs::remove_dir_all(&base).ok();
-    assert!(a == b, "same seed and charges: identical frames.bin");
-    assert!(a != c, "another seed: different frames.bin");
+    assert!(a == b, "same seed and charges: identical frames.bin, fragments.bin and indices.bin");
+    assert!(a.0 != c.0, "another seed: different frames.bin");
     // the settled scene is untouched
     let r = ok(&mut s, json!({"cmd": "op", "op": "mount", "object": "obj1", "to": "floor"}));
     assert_eq!(r["state"], st);

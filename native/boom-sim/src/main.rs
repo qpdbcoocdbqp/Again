@@ -41,7 +41,8 @@
 //! detonate writes to <out>:
 //!     result.json     objects, bodies (in frame order), pieces, final centre of mass and mass of every body, blasts
 //!     frames.bin      f32 LE, steps x bodies x 7 (x y z qx qy qz qw, Y-up): one pose per body per step (DT apart)
-//!     fragments.bin   f32 LE positions then normals of every fragment (pieces a chunk broke into), see `fragment`
+//!     fragments.bin   f32 LE positions then normals of every fragment (pieces a chunk broke into), see `fragment`;
+//!                     a fragment's last `inner` triangles are cap faces, the inside a cut bared (fracture.rs)
 //!     indices.bin     u32 LE triangle indices of the fragments
 use boom_core::asset::Asset;
 use boom_core::moves::{centre_of, half_of, next_id, orientation, pose_at, stable_orientation, Frame, Move, Mover, Wall, MAX_OBJECTS};
@@ -579,7 +580,8 @@ fn write(out: &Path, sim: &Sim, scene: &Scene, assets: &HashMap<String, Asset>, 
             floats.extend(&p.geom.nrm);
             let idx = ints.len();
             ints.extend(&p.geom.idx);
-            json!({"pos": pos, "vertices": n, "idx": idx, "indices": p.geom.idx.len()})
+            let inner = p.geom.inner.iter().filter(|&&b| b).count();
+            json!({"pos": pos, "vertices": n, "idx": idx, "indices": p.geom.idx.len(), "inner": inner})
         };
         json!({"id": p.id, "object": object_id(p.object), "chunk": p.chunk, "part": p.part, "kind": p.kind,
                "mass": p.mass, "fragment": fragment})

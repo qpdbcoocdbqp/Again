@@ -305,7 +305,7 @@ pub fn read(path: &Path) -> Result<Scene, String> {
                 let set = material.map_or(0, |m| uv_set[m]);
                 let uv: Vec<f32> = r.read_tex_coords(set).map(|t| t.into_f32().flatten().collect()).unwrap_or_default();
                 let uv = if uv.len() == 2 * pos.len() { uv } else { Vec::new() };
-                prims.push(Primitive { node: ni, material, geom: Geom { pos: wpos, nrm, idx, uv } });
+                prims.push(Primitive { node: ni, material, geom: Geom { pos: wpos, nrm, idx, uv, ..Default::default() } });
             }
         }
         for c in node.children().collect::<Vec<_>>().into_iter().rev() {

@@ -11,6 +11,10 @@ pub struct Geom {
     pub idx: Vec<u32>,
     /// glTF TEXCOORD (u, v) per vertex, or empty when the mesh has none.
     pub uv: Vec<f32>,
+    /// One flag per triangle: true for a cap face, the inside of the solid that fracture.rs bared where a cut crossed a
+    /// closed chunk (flat, its normal pointing out). Empty when no triangle is one. In a fragment the cap faces come
+    /// after all the others. `measure` leaves them out: area, centroid and normal are those of the outer surface.
+    pub inner: Vec<bool>,
 }
 
 impl Geom {
@@ -26,6 +30,10 @@ impl Geom {
     pub fn vertex_count(&self) -> usize {
         self.pos.len() / 3
     }
+    /// Triangle `t` is a cap face (see `inner`).
+    pub fn is_inner(&self, t: usize) -> bool {
+        self.inner.get(t).copied().unwrap_or(false)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -39,10 +47,14 @@ pub struct Measure {
     pub planarity: f32,
 }
 
-/// Area, area-weighted centroid, bounding box, radius (half diagonal), mean normal and planarity.
+/// Area, area-weighted centroid, bounding box, radius (half diagonal), mean normal and planarity. Area, centroid,
+/// normal and planarity are of the outer surface (cap faces, `Geom::inner`, left out); the box is of every vertex.
 pub fn measure(g: &Geom) -> Measure {
     let (mut area, mut c, mut n) = (0.0f32, [0.0f32; 3], [0.0f32; 3]);
-    for t in g.idx.chunks_exact(3) {
+    for (ti, t) in g.idx.chunks_exact(3).enumerate() {
+        if g.is_inner(ti) {
+            continue;
+        }
         let (a, b, d) = (g.vertex(t[0] as usize), g.vertex(t[1] as usize), g.vertex(t[2] as usize));
         let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let v = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];

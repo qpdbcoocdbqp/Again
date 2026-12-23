@@ -93,11 +93,17 @@ pub struct Asset {
     pub textures: Vec<Texture>,
 }
 
-/// Append `b` to `a`. UVs stay per vertex: when only one side has them, the other side's vertices get (0, 0).
+/// Append `b` to `a`. UVs stay per vertex: when only one side has them, the other side's vertices get (0, 0). So do
+/// the cap flags per triangle: a side without them has none.
 pub(crate) fn append(a: &mut Geom, b: &Geom) {
     let (na, base) = (a.vertex_count(), a.vertex_count() as u32);
     if b.has_uv() && !a.has_uv() {
         a.uv = vec![0.0; 2 * na];
+    }
+    if !a.inner.is_empty() || !b.inner.is_empty() {
+        let (ta, tb) = (a.idx.len() / 3, b.idx.len() / 3);
+        a.inner.resize(ta, false);
+        a.inner.extend((0..tb).map(|t| b.is_inner(t)));
     }
     a.pos.extend_from_slice(&b.pos);
     a.nrm.extend_from_slice(&b.nrm);
