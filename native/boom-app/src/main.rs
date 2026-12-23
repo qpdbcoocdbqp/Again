@@ -12,6 +12,7 @@
 //! While aiming a left click puts a charge on the object under the pointer (or removes the charge it hits); a right
 //! click removes the charge under the pointer. A dot shows where the charge would go.
 //! BOOM_SHOTS=<dir>: self-test, saves aim / live / done / replay screenshots there and exits.
+//! BOOM_BENCH=1, BOOM_FX_SHOTS=<dir>: frame times and screenshots of a detonation (see bench.rs). BOOM_NOVSYNC=1: no vsync.
 use bevy::asset::RenderAssetUsages;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
@@ -21,8 +22,11 @@ use bevy::render::render_resource::PrimitiveTopology;
 use bevy::render::renderer::RenderAdapterInfo;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::ui::RelativeCursorPosition;
-use bevy::window::{CursorIcon, PrimaryWindow, SystemCursorIcon};
+use bevy::window::{CursorIcon, PresentMode, PrimaryWindow, SystemCursorIcon};
+mod bench;
+mod fx;
 mod libui;
+mod look;
 mod movetool;
 use bevy::render::settings::{PowerPreference, RenderCreation, WgpuSettings};
 use bevy::render::RenderPlugin;
@@ -45,7 +49,6 @@ pub static NvOptimusEnablement: u32 = 1;
 pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
 
 const STEP_BUDGET_MS: f64 = 12.0; // physics time per frame while the explosion plays (one step always runs)
-const SKY: Color = Color::srgb(0.75, 0.765, 0.79);
 const MAX_CHARGES: usize = 8; // sandbox rules of the web version
 const MAX_YIELD: f32 = 2.0;
 const YIELD_STEP: f32 = 0.05;
@@ -153,6 +156,7 @@ struct Game {
     needs_settle: bool, // the next rebuild must settle (a new object drops)
     materials: HashMap<(String, usize), Handle<StandardMaterial>>,
     meshes: HashMap<String, Handle<Mesh>>,
+    blasts: Vec<fx::Blast>, // the charges of the last detonation, as they went off (for the effects)
 }
 
 struct Replay {
@@ -213,7 +217,7 @@ impl Game {
         let mut game = Game { data, scene_path, scene, tool: Tool::Charge, selected, initial, drag: None, preview: vec![], cam_right: Vec3::X, charges, placement: Placement::Surface, kind: Kind::Blast, yld: 0.5, hover: None,
             note: String::new(), dirty: false, pending: None, history: vec![], help: false, panel_h: 92.0, hot: None,
             hover_obj: false, assets, settled, sim, mode: Mode::Aim, acc: 0.0, replay: None, step_ms: 0.0, rebuild: true,
-            refocus: true, needs_settle: false, materials: HashMap::new(), meshes: HashMap::new() };
+            refocus: true, needs_settle: false, materials: HashMap::new(), meshes: HashMap::new(), blasts: vec![] };
         game.normalise();
         game
     }
@@ -318,11 +322,22 @@ impl Game {
             self.sim.reseed(seed);
         }
         let ch = self.charges.clone();
+        self.blasts = ch.iter().filter_map(|c| self.blast(c)).collect();
         self.sim.detonate(&ch);
         self.mode = Mode::Live;
         self.acc = 0.0;
         self.replay = None;
         self.rebuild = true;
+    }
+
+    /// Charge `c` as it goes off (before the detonation): where it is and which way it points, in the world.
+    fn blast(&self, c: &Charge) -> Option<fx::Blast> {
+        let p = self.sim.charge_world(c)?;
+        let id = format!("{}/{}", c.object, c.chunk);
+        let pc = self.sim.pieces.values().find(|pc| pc.id == id)?;
+        let rot = Quat::from_array(self.sim.world.bodies[self.sim.bodies[pc.body].rb].rotation().to_array());
+        let dir = (rot * -Vec3::from_array(c.normal)).normalize_or(Vec3::NEG_Y);
+        Some(fx::Blast { p: Vec3::from_array(p), dir, yld: c.yld, shaped: c.kind == "shaped" })
     }
 
     /// Whether `a` does something now (panel buttons are greyed out otherwise).
@@ -433,12 +448,21 @@ fn main() {
     };
     let mut app = App::new();
     // the self-tests count frames, so they keep the default (every refresh of the display)
-    if ["BOOM_SHOTS", "BOOM_DRIVE", "BOOM_UNCAPPED"].iter().all(|v| std::env::var_os(v).is_none()) {
+    let self_test = |vars: &[&str]| vars.iter().any(|v| std::env::var_os(v).is_some());
+    if !self_test(&["BOOM_SHOTS", "BOOM_DRIVE", "BOOM_UNCAPPED", "BOOM_BENCH", "BOOM_FX_SHOTS"]) {
         app.add_systems(Last, frame_rate);
     }
     if std::env::var_os("BOOM_PERF").is_some() {
         app.add_systems(Last, perf);
     }
+    if std::env::var_os("BOOM_BENCH").is_some() {
+        app.add_systems(Last, bench::bench);
+    }
+    if std::env::var_os("BOOM_FX_SHOTS").is_some() {
+        app.add_systems(Last, bench::fx_shots);
+    }
+    // the frame-time self-tests measure what the GPU can do, not the display's refresh
+    let present_mode = if self_test(&["BOOM_NOVSYNC", "BOOM_BENCH"]) { PresentMode::AutoNoVsync } else { PresentMode::default() };
     if let Some(dir) = std::env::var_os("BOOM_SHOTS") {
         app.insert_resource(Shots { dir: PathBuf::from(dir), frame: 0, stage: 0, at: 0 }).add_systems(Last, shots);
     }
@@ -455,19 +479,19 @@ fn main() {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window { title: "Boom (native)".into(), resolution: std::env::var("BOOM_WINDOW").ok().and_then(|v| { let (w, h) = v.split_once('x')?; Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)) })
-                        .unwrap_or((1366, 768)).into(), ..default() }),
+                        .unwrap_or((1366, 768)).into(), present_mode, ..default() }),
                     ..default()
                 }),
             FrameTimeDiagnosticsPlugin::default(),
         ))
-        .insert_resource(ClearColor(SKY))
+        .insert_resource(ClearColor(look::BACKDROP))
         .insert_resource(game)
         .insert_resource(library)
         .add_systems(Startup, setup)
         .add_systems(PreUpdate, drive.after(bevy::input::InputSystems).run_if(|| std::env::var_os("BOOM_DRIVE").is_some()))
         .add_systems(Update, (
             (run_pending, libui::typing, libui::wheel_and_outside, keys, panel_buttons, libui::actions, libui::watch_jobs, step, rebuild, sync_bodies, movetool::move_tool, orbit, pointer).chain(),
-            (chip_hover, yield_bar, panel_style, tool_rows, replay_bar, hud, room_lines, draw_markers, dots, panel_layout, busy_overlay, cursor_icon).chain(),
+            (chip_hover, yield_bar, panel_style, tool_rows, replay_bar, hud, look::room, look::fit_shadows, fx::shake_camera, fx::update, draw_markers, dots, panel_layout, busy_overlay, cursor_icon).chain(),
             (chips, libui::view, libui::style, libui::button_label).chain(),
         ).chain())
         .run();
@@ -481,7 +505,8 @@ fn framing(scene: &Scene) -> Orbit {
     Orbit { target: c + Vec3::Y * 0.4, yaw: 0.6, pitch: 0.35, dist: if scene.objects.is_empty() { 9.0 } else { (span * 2.0 + 3.0).max(3.0) } }
 }
 
-fn setup(mut commands: Commands, game: Res<Game>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+fn setup(mut commands: Commands, game: Res<Game>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>) {
     // dots for the charges inside an object and the hover point: UI circles placed over the projected point, so they
     // show through the shell (gizmos cannot: a negative depth bias hides them in this Bevy)
     for slot in 0..=MAX_CHARGES {
@@ -490,17 +515,9 @@ fn setup(mut commands: Commands, game: Res<Game>, mut meshes: ResMut<Assets<Mesh
     }
     commands.insert_resource(framing(&game.scene));
     commands.insert_resource(Press::default());
-    commands.spawn((Camera3d::default(), Transform::default()));
-    commands.spawn((
-        DirectionalLight { illuminance: 9000.0, shadow_maps_enabled: true, ..default() },
-        Transform::from_xyz(4.0, 9.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    commands.insert_resource(GlobalAmbientLight { brightness: 600.0, ..default() });
-    let room = game.scene.room.clone().map(|r| (r.size_m, r.height_m)).unwrap_or(([12.0, 12.0], 4.0));
-    commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(room.0[0], room.0[1]))),
-        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.55, 0.55, 0.53), perceptual_roughness: 0.9, ..default() })),
-    ));
+    look::spawn_camera(&mut commands, &mut images);
+    look::spawn_lights(&mut commands, look::room_size(&game));
+    fx::spawn(&mut commands, &mut meshes, &mut materials, &mut images); // the room itself: look::room
     commands.spawn((Text::new(""), TextFont { font_size: FontSize::Px(14.0), ..default() }, TextColor(TEXT_ON), Hud,
         BackgroundColor(Color::srgba(0.08, 0.09, 0.11, 0.62)),
         Node { position_type: PositionType::Absolute, top: px(8), left: px(8), padding: UiRect::axes(px(10), px(6)), max_width: percent(94),
@@ -1235,11 +1252,6 @@ fn yield_bar(mut game: ResMut<Game>, bar: Query<(&Interaction, &RelativeCursorPo
     for mut n in &mut fill {
         n.width = percent(game.yld / MAX_YIELD * 100.0);
     }
-}
-
-fn room_lines(game: Res<Game>, mut gizmos: Gizmos) {
-    let (s, h) = game.scene.room.clone().map(|r| (r.size_m, r.height_m)).unwrap_or(([12.0, 12.0], 4.0));
-    gizmos.cube(Transform::from_xyz(0.0, h / 2.0, 0.0).with_scale(Vec3::new(s[0], h, s[1])), Color::srgba(0.2, 0.2, 0.25, 0.6));
 }
 
 fn hud(game: Res<Game>, adapter: Option<Res<RenderAdapterInfo>>, diag: Res<DiagnosticsStore>, mut q: Query<&mut Text, With<Hud>>) {
