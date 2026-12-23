@@ -23,6 +23,7 @@ use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::{CursorIcon, PrimaryWindow, SystemCursorIcon};
 mod libui;
+mod materials;
 mod movetool;
 use bevy::render::settings::{PowerPreference, RenderCreation, WgpuSettings};
 use bevy::render::RenderPlugin;
@@ -151,7 +152,7 @@ struct Game {
     rebuild: bool,
     refocus: bool, // a new scene was opened: frame it with the camera
     needs_settle: bool, // the next rebuild must settle (a new object drops)
-    materials: HashMap<(String, usize), Handle<StandardMaterial>>,
+    materials: materials::Cache,
     meshes: HashMap<String, Handle<Mesh>>,
 }
 
@@ -213,7 +214,7 @@ impl Game {
         let mut game = Game { data, scene_path, scene, tool: Tool::Charge, selected, initial, drag: None, preview: vec![], cam_right: Vec3::X, charges, placement: Placement::Surface, kind: Kind::Blast, yld: 0.5, hover: None,
             note: String::new(), dirty: false, pending: None, history: vec![], help: false, panel_h: 92.0, hot: None,
             hover_obj: false, assets, settled, sim, mode: Mode::Aim, acc: 0.0, replay: None, step_ms: 0.0, rebuild: true,
-            refocus: true, needs_settle: false, materials: HashMap::new(), meshes: HashMap::new() };
+            refocus: true, needs_settle: false, materials: Default::default(), meshes: HashMap::new() };
         game.normalise();
         game
     }
@@ -890,15 +891,20 @@ fn step(time: Res<Time>, mut game: ResMut<Game>) {
 fn geom_mesh(g: &boom_core::geom::Geom) -> Mesh {
     let pos: Vec<[f32; 3]> = g.pos.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
     let nrm: Vec<[f32; 3]> = g.nrm.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
-        .with_inserted_indices(Indices::U32(g.idx.clone()))
+        .with_inserted_indices(Indices::U32(g.idx.clone()));
+    if g.has_uv() && g.uv.len() == 2 * g.vertex_count() {
+        let uv: Vec<[f32; 2]> = g.uv.chunks_exact(2).map(|t| [t[0], t[1]]).collect();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    }
+    mesh
 }
 
 /// (Re)spawn one entity per body in `order`, with a child mesh per piece (after building and after detonation).
 fn rebuild(mut commands: Commands, mut game: ResMut<Game>, old: Query<Entity, With<BodyVis>>, mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>) {
+    mut materials: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     if !game.rebuild {
         return;
     }
@@ -916,18 +922,8 @@ fn rebuild(mut commands: Commands, mut game: ResMut<Game>, old: Query<Entity, Wi
             // original chunks share one mesh per asset; fragments get their own
             let key = if pc.id.contains('.') { pc.id.clone() } else { format!("{asset}/{}", pc.chunk) };
             let mesh = g.meshes.entry(key).or_insert_with(|| meshes.add(geom_mesh(&pc.geom))).clone();
-            let part = &g.assets[asset].physics.parts[pc.part];
-            let mat = g.materials.entry((asset.clone(), pc.part)).or_insert_with(|| {
-                let glass = part.kind == "glass";
-                materials.add(StandardMaterial {
-                    base_color: if glass { Color::srgb(0.02, 0.024, 0.027) } else { Color::srgb(part.color[0], part.color[1], part.color[2]) },
-                    perceptual_roughness: if glass { 0.04 } else { part.roughness.clamp(0.04, 1.0) },
-                    metallic: if glass { 0.0 } else { part.metallic },
-                    double_sided: true,
-                    cull_mode: None,
-                    ..default()
-                })
-            }).clone();
+            // the chunk's look (fragments too: they keep its UVs), else the part's material
+            let mat = g.materials.piece(&g.data, asset, &g.assets[asset], &pc.chunk, pc.part, &mut materials, &mut images);
             children.push(commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat))).id());
         }
         commands.spawn((BodyVis(k), Transform::default(), Visibility::default())).add_children(&children);

@@ -1,0 +1,215 @@
+//! Materials of the pieces. A chunk with a glTF material in pieces.glb (`Chunk::look`) is drawn with it: PBR factors,
+//! alpha mode and base-colour texture (sampled with the piece's own UVs, so fragments keep their chunk's texture). A
+//! chunk without one is drawn from its part in physics.json, with the dark screen-glass look for parts of kind glass.
+//!
+//! pieces.glb files written by app/boom/prepare.py (trimesh) hold each part's sRGB colour as its baseColorFactor,
+//! although glTF factors are linear, and nothing beyond the part. Their looks are not used: their chunks are drawn
+//! from the part as before, which keeps their colours and the glass look.
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use boom_core::asset::{Asset, Part};
+use boom_core::glb::{self, Look, Texture};
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::Path;
+
+/// What a piece's material is made from: its part (no usable look), or a look, by value. Chunks with equal looks
+/// share one material.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Key {
+    Part(usize),
+    Look(LookKey),
+}
+
+/// A `Look` with its floats as bits, to hash it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LookKey {
+    factors: [u32; 9], // base colour, metallic, roughness, emissive
+    alpha: (u8, u32),
+    double_sided: bool,
+    texture: Option<usize>,
+}
+
+impl From<&Look> for LookKey {
+    fn from(l: &Look) -> LookKey {
+        let [r, g, b, a] = l.base_color;
+        let [er, eg, eb] = l.emissive;
+        let alpha = match l.alpha {
+            glb::AlphaMode::Opaque => (0, 0),
+            glb::AlphaMode::Mask(c) => (1, c.to_bits()),
+            glb::AlphaMode::Blend => (2, 0),
+        };
+        LookKey {
+            factors: [r, g, b, a, l.metallic, l.roughness, er, eg, eb].map(f32::to_bits),
+            alpha,
+            double_sided: l.double_sided,
+            texture: l.texture,
+        }
+    }
+}
+
+/// Materials and textures made so far, per asset; and per asset whether its looks are used (see the module doc).
+#[derive(Default)]
+pub struct Cache {
+    materials: HashMap<(String, Key), Handle<StandardMaterial>>,
+    images: HashMap<(String, usize), Option<Handle<Image>>>,
+    use_looks: HashMap<String, bool>,
+}
+
+impl Cache {
+    /// The material of a piece of `chunk` (part `part`) of asset `name`, loaded from `data/<name>`.
+    #[allow(clippy::too_many_arguments, reason = "the piece, its asset and the two Bevy asset stores")]
+    pub fn piece(&mut self, data: &Path, name: &str, asset: &Asset, chunk: &str, part: usize,
+        materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Handle<StandardMaterial> {
+        let use_looks = *self.use_looks.entry(name.to_string())
+            .or_insert_with(|| !glb_generator(&data.join(name).join("boom/pieces.glb")).is_some_and(|g| g.contains("trimesh")));
+        let look = asset.chunks.get(chunk).and_then(|c| c.look.as_ref()).filter(|_| use_looks);
+        let key = look.map_or(Key::Part(part), |l| Key::Look(l.into()));
+        if let Some(h) = self.materials.get(&(name.to_string(), key.clone())) {
+            return h.clone();
+        }
+        let m = match look {
+            None => part_material(&asset.physics.parts[part]),
+            Some(l) => {
+                let tex = l.texture.and_then(|t| {
+                    self.images.entry((name.to_string(), t))
+                        .or_insert_with(|| asset.textures.get(t).and_then(texture_image).map(|i| images.add(i)))
+                        .clone()
+                });
+                look_material(l, tex)
+            }
+        };
+        let h = materials.add(m);
+        self.materials.insert((name.to_string(), key), h.clone());
+        h
+    }
+}
+
+/// A part's material (physics.json): its colour (sRGB), roughness and metallic, or dark glossy glass.
+pub fn part_material(part: &Part) -> StandardMaterial {
+    let glass = part.kind == "glass";
+    StandardMaterial {
+        base_color: if glass { Color::srgb(0.02, 0.024, 0.027) } else { Color::srgb(part.color[0], part.color[1], part.color[2]) },
+        perceptual_roughness: if glass { 0.04 } else { part.roughness.clamp(0.04, 1.0) },
+        metallic: if glass { 0.0 } else { part.metallic },
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    }
+}
+
+/// A glTF material. Always drawn from both sides like the part materials (`Look::double_sided` is not used):
+/// fracture opens the surfaces, so the inside of a fragment shows.
+pub fn look_material(l: &Look, texture: Option<Handle<Image>>) -> StandardMaterial {
+    let [r, g, b, a] = l.base_color;
+    let [er, eg, eb] = l.emissive;
+    StandardMaterial {
+        base_color: Color::linear_rgba(r, g, b, a),
+        base_color_texture: texture,
+        perceptual_roughness: l.roughness.clamp(0.04, 1.0),
+        metallic: l.metallic.clamp(0.0, 1.0),
+        emissive: LinearRgba::rgb(er, eg, eb),
+        alpha_mode: match l.alpha {
+            glb::AlphaMode::Opaque => AlphaMode::Opaque,
+            glb::AlphaMode::Mask(c) => AlphaMode::Mask(c),
+            glb::AlphaMode::Blend => AlphaMode::Blend,
+        },
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    }
+}
+
+/// A base-colour texture as an sRGB image, repeating, with linear filtering (Bevy 0.19 makes no mipmaps by itself);
+/// `None` when its size and data do not agree.
+pub fn texture_image(t: &Texture) -> Option<Image> {
+    if t.width == 0 || t.height == 0 || t.rgba8.len() != 4 * t.width as usize * t.height as usize {
+        return None;
+    }
+    let size = Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 };
+    let mut img = Image::new(size, TextureDimension::D2, t.rgba8.clone(), TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+    let mut s = ImageSamplerDescriptor::linear();
+    s.set_address_mode(ImageAddressMode::Repeat);
+    img.sampler = ImageSampler::Descriptor(s);
+    Some(img)
+}
+
+/// `asset.generator` of a glb file, read from its JSON chunk.
+fn glb_generator(path: &Path) -> Option<String> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 20];
+    f.read_exact(&mut head).ok()?;
+    if &head[0..4] != b"glTF" || &head[16..20] != b"JSON" {
+        return None;
+    }
+    let mut json = vec![0u8; u32::from_le_bytes([head[12], head[13], head[14], head[15]]) as usize];
+    f.read_exact(&mut json).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&json).ok()?;
+    v["asset"]["generator"].as_str().map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(kind: &str) -> Part {
+        Part { name: "p".into(), kind: kind.into(), friction: 0.4, restitution: 0.1, shell_m: 0.003, color: [0.85, 0.85, 0.82], roughness: 0.01, metallic: 0.0 }
+    }
+
+    #[test]
+    fn part_material_is_unchanged() {
+        let m = part_material(&part("plastic"));
+        assert_eq!(m.base_color, Color::srgb(0.85, 0.85, 0.82));
+        assert_eq!((m.perceptual_roughness, m.metallic, m.double_sided, m.cull_mode), (0.04, 0.0, true, None));
+        let g = part_material(&part("glass"));
+        assert_eq!((g.base_color, g.perceptual_roughness), (Color::srgb(0.02, 0.024, 0.027), 0.04));
+    }
+
+    #[test]
+    fn look_maps_to_standard_material() {
+        let l = Look { base_color: [0.9, 0.9, 1.0, 0.3], metallic: 0.25, roughness: 0.6, emissive: [2.0, 0.5, 0.0], alpha: glb::AlphaMode::Blend, double_sided: false, texture: None };
+        let m = look_material(&l, None);
+        assert_eq!(m.base_color, Color::linear_rgba(0.9, 0.9, 1.0, 0.3));
+        assert_eq!((m.metallic, m.perceptual_roughness), (0.25, 0.6));
+        assert_eq!(m.emissive, LinearRgba::rgb(2.0, 0.5, 0.0));
+        assert_eq!(m.alpha_mode, AlphaMode::Blend);
+        assert_eq!((m.double_sided, m.cull_mode), (true, None));
+        assert!(m.base_color_texture.is_none());
+        let mask = look_material(&Look { alpha: glb::AlphaMode::Mask(0.4), roughness: 0.0, ..l.clone() }, Some(Handle::default()));
+        assert_eq!((mask.alpha_mode, mask.perceptual_roughness), (AlphaMode::Mask(0.4), 0.04));
+        assert!(mask.base_color_texture.is_some());
+        assert_eq!(look_material(&Look::default(), None).alpha_mode, AlphaMode::Opaque);
+    }
+
+    #[test]
+    fn equal_looks_share_a_key() {
+        let a = Look { texture: Some(0), ..Look::default() };
+        assert_eq!(LookKey::from(&a), LookKey::from(&a.clone()));
+        assert_ne!(LookKey::from(&a), LookKey::from(&Look { texture: Some(1), ..a.clone() }));
+        assert_ne!(LookKey::from(&Look { alpha: glb::AlphaMode::Mask(0.5), ..a.clone() }), LookKey::from(&Look { alpha: glb::AlphaMode::Mask(0.6), ..a.clone() }));
+    }
+
+    #[test]
+    fn texture_to_srgb_repeating_image() {
+        let t = Texture { width: 2, height: 1, rgba8: vec![255, 0, 0, 255, 0, 0, 255, 128] };
+        let img = texture_image(&t).unwrap();
+        assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+        assert_eq!((img.width(), img.height()), (2, 1));
+        assert_eq!(img.data.as_deref(), Some(&t.rgba8[..]));
+        let ImageSampler::Descriptor(s) = &img.sampler else { panic!("sampler {:?}", img.sampler) };
+        assert_eq!((s.address_mode_u, s.address_mode_v), (ImageAddressMode::Repeat, ImageAddressMode::Repeat));
+        assert_eq!(s.min_filter, bevy::image::ImageFilterMode::Linear);
+        assert!(texture_image(&Texture { width: 2, height: 2, rgba8: vec![0; 8] }).is_none());
+        assert!(texture_image(&Texture { width: 0, height: 0, rgba8: vec![] }).is_none());
+    }
+
+    #[test]
+    fn generator_of_glb() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../boom-core/tests/fixtures/scene.glb");
+        let g = glb_generator(&fixture).unwrap();
+        assert!(!g.contains("trimesh"), "{g}");
+        assert_eq!(glb_generator(Path::new("no/such.glb")), None);
+    }
+}
