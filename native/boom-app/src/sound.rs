@@ -321,27 +321,118 @@ impl Bp {
     }
 }
 
-/// A small room: four damped feedback combs mixed under the dry sound.
-fn reverb(buf: &mut [f32], mix: f32) {
-    const DELAYS: [usize; 4] = [1311, 1637, 1813, 1931];
-    let mut wet = vec![0.0f32; buf.len()];
-    for d in DELAYS {
-        let (mut line, mut pos, mut damp) = (vec![0.0f32; d], 0, 0.0f32);
-        for (i, w) in wet.iter_mut().enumerate() {
-            let y = line[pos];
-            damp += 0.35 * (y - damp);
-            line[pos] = buf[i] + 0.7 * damp;
-            pos = (pos + 1) % d;
-            *w += y;
+/// TPT state-variable filter (Simper): stays stable while its cutoff moves.
+struct Svf {
+    ic1: f32,
+    ic2: f32,
+}
+
+impl Svf {
+    fn new() -> Svf {
+        Svf { ic1: 0.0, ic2: 0.0 }
+    }
+
+    /// (low, band, high) of `x` at cutoff `fc` with resonance `q`.
+    fn run(&mut self, x: f32, fc: f32, q: f32) -> (f32, f32, f32) {
+        let g = (PI * fc.clamp(10.0, RATE as f32 * 0.45) / RATE as f32).tan();
+        let k = 1.0 / q;
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        let (a2, v3) = (g * a1, x - self.ic2);
+        let v1 = a1 * self.ic1 + a2 * v3;
+        let v2 = self.ic2 + a2 * self.ic1 + g * a2 * v3;
+        self.ic1 = 2.0 * v1 - self.ic1;
+        self.ic2 = 2.0 * v2 - self.ic2;
+        (v2, v1, x - k * v1 - v2)
+    }
+}
+
+/// Smooth random wobble in -1..1: cosine-interpolated values every `step` seconds (turbulence of a fireball).
+struct Wobble {
+    step: usize,
+    a: f32,
+    b: f32,
+}
+
+impl Wobble {
+    fn new(step: f32, rng: &mut Rng) -> Wobble {
+        Wobble { step: samples(step).max(1), a: rng.noise(), b: rng.noise() }
+    }
+
+    fn at(&mut self, i: usize, rng: &mut Rng) -> f32 {
+        if i.is_multiple_of(self.step) && i > 0 {
+            (self.a, self.b) = (self.b, rng.noise());
+        }
+        let f = (i % self.step) as f32 / self.step as f32;
+        self.a + (self.b - self.a) * 0.5 * (1.0 - (PI * f).cos())
+    }
+}
+
+fn peak(buf: &[f32]) -> f32 {
+    buf.iter().fold(0.0f32, |m, x| m.max(x.abs()))
+}
+
+/// Scale to a peak of 1 (silence stays silence).
+fn unit_peak(mut buf: Vec<f32>) -> Vec<f32> {
+    let m = peak(&buf);
+    if m > 0.0 {
+        buf.iter_mut().for_each(|x| *x /= m);
+    }
+    buf
+}
+
+/// out += gain * layer
+fn mix(out: &mut [f32], layer: &[f32], gain: f32) {
+    out.iter_mut().zip(layer).for_each(|(o, l)| *o += gain * l);
+}
+
+/// Soft saturation of a unit-peak buffer: denser, punchier, still within -1..1.
+fn saturate(buf: &mut [f32], drive: f32) {
+    let m = peak(buf).max(1e-9);
+    let norm = drive.tanh();
+    buf.iter_mut().for_each(|x| *x = (drive * *x / m).tanh() / norm);
+}
+
+/// The room, about 12 x 12 x 4 m: early reflections off floor, ceiling and walls, then an 8-line feedback delay
+/// network (Householder mixing, highs damped in the loop) with the given RT60. Adds `wet` of it to `buf`.
+#[allow(clippy::needless_range_loop, reason = "eight delay lines advanced in lock step")]
+fn room(buf: &mut [f32], wet: f32, rt60: f32) {
+    const TAPS: [(f32, f32); 8] = [(0.0031, 0.62), (0.0079, 0.48), (0.0117, 0.42), (0.0173, 0.36), (0.0239, 0.30), (0.0298, 0.26),
+        (0.0361, 0.22), (0.0437, 0.18)];
+    const LINES: [usize; 8] = [1297, 1571, 1823, 2089, 2381, 2621, 2903, 3167];
+    let n = buf.len();
+    let mut early = vec![0.0f32; n];
+    for (d, g) in TAPS {
+        let k = samples(d);
+        let mut lp = Lp::new(6000.0); // walls absorb the highs
+        for i in k..n {
+            early[i] += g * lp.run(buf[i - k]);
         }
     }
-    for (b, w) in buf.iter_mut().zip(wet) {
-        *b += mix * w / DELAYS.len() as f32;
+    let gains = LINES.map(|l| 10f32.powf(-3.0 * l as f32 / (RATE as f32 * rt60)));
+    let a = 1.0 - (-TAU * 5000.0 / RATE as f32).exp();
+    let mut lines: Vec<Vec<f32>> = LINES.iter().map(|&l| vec![0.0; l]).collect();
+    let (mut pos, mut damp) = ([0usize; 8], [0.0f32; 8]);
+    for i in 0..n {
+        let mut y = [0.0f32; 8];
+        for j in 0..8 {
+            y[j] = lines[j][pos[j]];
+        }
+        let sum = y.iter().sum::<f32>() * 0.25; // Householder: y - (2 / N) sum
+        let input = 0.3 * buf[i] + 0.7 * early[i];
+        let mut late = 0.0;
+        for j in 0..8 {
+            late += if j % 2 == 0 { y[j] } else { -y[j] };
+            let fb = (y[j] - sum) * gains[j];
+            damp[j] += a * (fb - damp[j]);
+            lines[j][pos[j]] = if j % 2 == 0 { input } else { -input } * 0.5 + damp[j];
+            pos[j] = (pos[j] + 1) % LINES[j];
+        }
+        buf[i] += wet * (early[i] + 0.35 * late);
     }
 }
 
 /// Remove DC, fade the last `fade` seconds to exact silence, scale the peak to `peak`.
-fn finish(buf: &mut [f32], peak: f32, fade: f32) {
+fn finish(buf: &mut [f32], peak_to: f32, fade: f32) {
     let mut dc = Lp::new(20.0);
     for x in buf.iter_mut() {
         *x -= dc.run(*x);
@@ -351,9 +442,9 @@ fn finish(buf: &mut [f32], peak: f32, fade: f32) {
     for i in 0..k.min(n) {
         buf[n - k + i] *= 0.5 * (1.0 + (PI * (i + 1) as f32 / k as f32).cos());
     }
-    let m = buf.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    let m = peak(buf);
     if m > 0.0 {
-        let s = peak / m;
+        let s = peak_to / m;
         buf.iter_mut().for_each(|x| *x *= s);
     }
 }
@@ -362,120 +453,226 @@ fn samples(dur: f32) -> usize {
     (dur * RATE as f32) as usize
 }
 
-/// The explosion: a falling low boom, a noise rumble, a high crack (sharper and louder for shaped charges, which also
-/// get a ringing zing), a mid-band blast body and a crackle of debris, in a small room. Bigger is lower and longer.
+/// A Friedlander pulse: the pressure of a blast wave passing, an instant rise to 1, a fall through zero at `t_pos`
+/// and a shallow negative phase (the N-wave heard up close).
+fn friedlander(t: f32, t_pos: f32) -> f32 {
+    if t < 0.0 { 0.0 } else { (1.0 - t / t_pos) * (-1.8 * t / t_pos).exp() }
+}
+
+/// The explosion, layered the way recorded blasts are (Farnell, Designing Sound, practical 31: shock wave, fireball,
+/// blast noise; game-audio layering: transient, body, low end, debris, room): a shock (Friedlander pulse, the N-wave
+/// heard up close), a noise roar whose lowpass sweeps down as it holds and dies (turbulent, never a clean envelope), a
+/// low fireball rumble (filtered noise, not a sine), debris grains, soft saturation for density, the shock again on
+/// top so its edge stays sharp, then the room. Scales go with the cube root of the yield (blast scaling): bigger is
+/// longer, darker and lower; shaped charges are sharper (shorter shock, brighter roar, less rumble).
+/// Tuned against CC0 recordings (firecrackers indoors and out, 4 kg TNT, dynamite): onset within a millisecond, most
+/// energy 250 Hz - 2 kHz in the first 0.2 s with little below 60 Hz, -40 dB after 0.5 - 1.3 s indoors.
 pub fn explosion(b: Blast) -> Vec<f32> {
-    let y = b.rel();
-    let big = (1.0 + y).log2(); // 0.07 (tiny) .. 5 (8 full charges)
-    let p = y.powf(-0.15).clamp(0.6, 1.6); // pitch factor
+    let c = b.rel().cbrt(); // 0.46 (0.05) .. 2.5 (8 full charges)
     let s = b.shaped.clamp(0.0, 1.0);
-    let dur = (1.6 + 0.45 * big).min(4.0);
-    let n = samples(dur);
     let mut rng = Rng::new(hash((b.yld * 1000.0) as u64, (s * 100.0) as u64));
-    let (mut rumble1, mut rumble2) = (Lp::new(220.0 * p), Lp::new(220.0 * p));
-    let mut crack_lp = Lp::new(2200.0 + 1800.0 * s);
-    let mut mid = Bp::new(520.0 * p, 0.9);
-    let mut zing = Bp::new(4200.0, 3.0);
-    let mut sparks = Bp::new(2600.0, 1.5);
-    let tb = (0.30 + 0.12 * big) * (1.0 - 0.3 * s); // boom decay
-    let tr = 0.55 + 0.2 * big; // rumble decay
-    let tc = 0.022 * (1.0 - 0.55 * s); // crack decay
-    let (crack_amp, boom_amp) = (1.3 + 0.9 * s, 0.75 - 0.25 * s);
-    let mut phase = 0.0f32;
-    let mut out = Vec::with_capacity(n);
+    let dur = (1.5 + 0.7 * c).min(4.0);
+    let n = samples(dur);
+    // 1. shock
+    let t_pos = 0.0018 * c * (1.0 - 0.45 * s);
+    let shock: Vec<f32> = (0..samples(10.0 * t_pos).min(n)).map(|i| friedlander(i as f32 / RATE as f32, t_pos)).collect();
+    // 2. roar and 3. fireball rumble
+    let hold = (0.015 + 0.06 * c * c) * (1.0 - 0.4 * s);
+    let tau = (0.06 + 0.10 * c.powf(1.5)) * (1.0 - 0.35 * s);
+    let f_hi = 3200.0 * (1.0 + 0.8 * s) / c.powf(0.3);
+    let f_lo = (900.0 / c.powf(0.6)).clamp(250.0, 2000.0) * (1.0 + 0.5 * s);
+    let sweep = 0.12 + 0.25 * c;
+    let (mut roar_f, mut roar_hp, mut low1, mut low2, mut low_hp) = (Svf::new(), Svf::new(), Svf::new(), Svf::new(), Svf::new());
+    let (mut wob, mut wob_low) = (Wobble::new(0.03, &mut rng), Wobble::new(0.05, &mut rng));
+    let mut roar = vec![0.0f32; n];
+    let mut low = vec![0.0f32; n];
     for i in 0..n {
         let t = i as f32 / RATE as f32;
-        let attack = 1.0 - (-t / 0.003).exp();
-        let f = (48.0 + 90.0 * (-t / 0.09).exp()) * p;
-        phase = (phase + TAU * f / RATE as f32) % TAU;
-        let boom = (1.5 * phase.sin()).tanh() * (-t / tb).exp() * attack * boom_amp;
-        let w = rng.noise();
-        let rumble = rumble2.run(rumble1.run(w)) * 4.0 * (-t / tr).exp() * attack;
-        let crack = (w - crack_lp.run(w)) * (-t / tc).exp() * crack_amp * (t / 0.0003).min(1.0);
-        let body = mid.run(w) * 4.0 * (-t / 0.10).exp() * attack;
-        let ring = zing.run(w) * s * 3.0 * (-t / 0.05).exp();
-        // debris crackle: sparse kicks, rarer as time goes by
-        let density = 900.0 * (-t / 0.25).exp() + 30.0 * (-t / 1.0).exp();
-        let kick = if rng.unit() < density / RATE as f32 { rng.noise() } else { 0.0 };
-        let spark = sparks.run(kick) * 9.0 * (-t / 0.8).exp();
-        out.push(boom + 0.5 * rumble + crack + body + ring + spark);
+        let attack = 1.0 - (-t / 0.002).exp();
+        let env = attack * if t < hold { 1.0 } else { (-(t - hold) / tau).exp() };
+        let fc = f_lo + (f_hi - f_lo) * (-t / sweep).exp();
+        let (lp, _, _) = roar_f.run(rng.noise(), fc, 0.75);
+        let (_, _, lp) = roar_hp.run(lp, 140.0, 0.7);
+        roar[i] = lp * (f_hi / fc).powf(0.3) * env * (1.0 + 0.5 * wob.at(i, &mut rng)).max(0.15);
+        let fl = 150.0 / c.powf(0.2);
+        let (l1, _, _) = low1.run(rng.noise(), fl, 0.8);
+        let (l2, _, _) = low2.run(l1, fl, 0.8);
+        let (_, _, l2) = low_hp.run(l2, 50.0, 0.7); // the room and small speakers carry little below 50 Hz
+        let env_low = (1.0 - (-t / 0.006).exp()) * (-t / (0.08 + 0.12 * c)).exp();
+        low[i] = l2 * env_low * (1.0 + 0.4 * wob_low.at(i, &mut rng));
     }
-    reverb(&mut out, 0.22);
-    finish(&mut out, 0.95, 0.3 * dur);
+    // 4. debris: short band-passed grains, dense at first, then sparse
+    let mut debris = vec![0.0f32; n];
+    let mut t = 0.015f32;
+    loop {
+        let rate = 320.0 * c * (-t / 0.45).exp() + 4.0;
+        t += -(1.0 - rng.unit()).max(1e-6).ln() / rate;
+        if t > 0.35 + 0.35 * c {
+            break;
+        }
+        let (i0, len) = (samples(t), samples(0.002 + 0.010 * rng.unit()));
+        let f = 1200.0 * 6.0f32.powf(rng.unit());
+        let amp = rng.unit().powi(3) * (-t / 0.25).exp();
+        let mut bp = Bp::new(f, 2.0 + 4.0 * rng.unit());
+        for k in 0..len.min(n.saturating_sub(i0)) {
+            debris[i0 + k] += amp * bp.run(rng.noise()) * (-(k as f32) / (len as f32 * 0.3)).exp();
+        }
+    }
+    let (shock, roar, low, debris) = (unit_peak(shock), unit_peak(roar), unit_peak(low), unit_peak(debris));
+    let mut out = vec![0.0f32; n];
+    mix(&mut out, &roar, 0.7 + 0.1 * s);
+    mix(&mut out, &low, (0.12 + 0.25 * c.min(2.0)) * (1.0 - 0.5 * s));
+    mix(&mut out, &debris, 0.12);
+    saturate(&mut out, 1.4 + 0.5 * c);
+    // the shock goes on top of the saturated body, so its edge stays sharp
+    mix(&mut out, &shock, 1.5 + 0.5 * s);
+    room(&mut out, 0.55, 0.8);
+    finish(&mut out, 0.95, 0.25 * dur);
     out
 }
 
-/// How a material rings when hit: partials (frequency ratio, decay s, amplitude) over a base frequency, a noise
-/// click, a pitch drop at the start (rubber), the length.
-struct Recipe {
-    base: f32,
-    partials: &'static [(f32, f32, f32)],
-    click: Click,
-    click_amp: f32,
-    click_decay: f32,
-    drop: f32,
-    dur: f32,
-}
-
-enum Click {
-    High(f32),
-    Band(f32, f32),
-    Low(f32),
-}
-
-fn recipe(m: Material) -> Recipe {
-    match m {
-        // free-bar modes: a clink that rings
-        Material::Metal => Recipe { base: 1150.0, partials: &[(1.0, 0.32, 1.0), (2.76, 0.2, 0.6), (5.40, 0.11, 0.4), (8.93, 0.06, 0.25)],
-            click: Click::High(3000.0), click_amp: 0.5, click_decay: 0.004, drop: 0.0, dur: 0.6 },
-        Material::Glass => Recipe { base: 2700.0, partials: &[(1.0, 0.22, 1.0), (2.32, 0.14, 0.7), (4.25, 0.08, 0.5), (6.63, 0.05, 0.3)],
-            click: Click::High(5000.0), click_amp: 0.6, click_decay: 0.003, drop: 0.0, dur: 0.45 },
-        // short and hollow: a tock
-        Material::Plastic => Recipe { base: 480.0, partials: &[(1.0, 0.035, 1.0), (2.3, 0.02, 0.5), (3.9, 0.012, 0.3)],
-            click: Click::Band(1500.0, 1.0), click_amp: 1.6, click_decay: 0.008, drop: 0.0, dur: 0.16 },
-        // a dull bounce whose pitch falls
-        Material::Rubber => Recipe { base: 140.0, partials: &[(1.0, 0.06, 1.0), (1.9, 0.03, 0.3)],
-            click: Click::Low(400.0), click_amp: 3.0, click_decay: 0.015, drop: 0.5, dur: 0.22 },
-        Material::Wood => Recipe { base: 600.0, partials: &[(1.0, 0.06, 1.0), (2.57, 0.035, 0.5), (4.21, 0.02, 0.3)],
-            click: Click::Band(2000.0, 1.2), click_amp: 1.2, click_decay: 0.004, drop: 0.0, dur: 0.2 },
-        // a padded thud
-        Material::Soft => Recipe { base: 90.0, partials: &[(1.0, 0.03, 0.5)],
-            click: Click::Low(600.0), click_amp: 4.0, click_decay: 0.03, drop: 0.2, dur: 0.16 },
+/// Adds ringing modes (frequency Hz, decay s, amplitude) struck at `t0`, by a rotating phasor per mode.
+fn add_modes(out: &mut [f32], t0: f32, modes: &[(f32, f32, f32)], rng: &mut Rng) {
+    let start = samples(t0);
+    for &(f, decay, amp) in modes.iter().filter(|m| m.0 < RATE as f32 * 0.45) {
+        let (w, r) = (TAU * f / RATE as f32, (-1.0 / (decay * RATE as f32)).exp());
+        let (cw, sw) = (w.cos(), w.sin());
+        let ph = rng.unit() * TAU;
+        let (mut re, mut im) = (ph.cos() * amp, ph.sin() * amp);
+        let len = samples(decay * 7.0);
+        for o in out.iter_mut().skip(start).take(len) {
+            *o += im;
+            (re, im) = ((re * cw - im * sw) * r, (re * sw + im * cw) * r);
+        }
     }
 }
 
-/// One recording of a hit on `m` (variants differ in pitch and in the detail of their partials).
+#[derive(Clone, Copy)]
+enum Pass {
+    Low,
+    Band,
+    High,
+}
+
+/// Adds a burst of filtered noise at `t0`: exponential decay `decay` s.
+#[allow(clippy::too_many_arguments, reason = "the burst's whole recipe")]
+fn add_burst(out: &mut [f32], t0: f32, decay: f32, band: Pass, fc: f32, q: f32, amp: f32, rng: &mut Rng) {
+    let mut f = Svf::new();
+    let start = samples(t0);
+    let len = samples(decay * 7.0);
+    for (k, o) in out.iter_mut().skip(start).take(len).enumerate() {
+        let (l, b, h) = f.run(rng.noise(), fc, q);
+        let x = match band { Pass::Low => l, Pass::Band => b, Pass::High => h };
+        *o += amp * x * (-(k as f32) / (decay * RATE as f32)).exp() * (k as f32 / 20.0).min(1.0);
+    }
+}
+
+fn log_uniform(rng: &mut Rng, lo: f32, hi: f32) -> f32 {
+    lo * (hi / lo).powf(rng.unit())
+}
+
+/// Inharmonic modes of a struck plate or shell: `n` from `f0`, spaced by k^`spread`, higher ones decaying faster.
+fn shell_modes(rng: &mut Rng, n: usize, f0: f32, stretch: f32, spread: f32, decay0: f32, damp: f32) -> Vec<(f32, f32, f32)> {
+    (0..n).map(|k| {
+        let f = f0 * (1.0 + stretch * (k as f32).powf(spread)) * (1.0 + 0.04 * rng.noise());
+        let d = decay0 * (f0 / f).powf(damp) * (1.0 + 0.25 * rng.noise());
+        let a = (0.35 + 0.65 * rng.unit()) / (1.0 + 0.1 * k as f32);
+        (f, d, a)
+    }).collect()
+}
+
+/// One recording of a hit on `m`; variants differ in pitch, modes and bounces. Modal synthesis struck by a noise
+/// burst, as recorded hits are: metal rings with many inharmonic partials up to 10 kHz and rattles, glass cracks and
+/// tinkles with short high shards, plastic clicks bright and dies fast, wood knocks, rubber and soft things thud.
 pub fn impact(m: Material, variant: usize) -> Vec<f32> {
-    let r = recipe(m);
     let mut rng = Rng::new(hash(m as u64 + 1, variant as u64));
-    let spread = variant as f32 / (VARIANTS - 1) as f32 - 0.5;
-    let base = r.base * (1.0 + 0.18 * spread) * (1.0 + 0.03 * rng.noise());
-    let parts: Vec<(f32, f32, f32, f32)> = r.partials.iter()
-        .map(|&(ratio, decay, amp)| (base * ratio * (1.0 + 0.02 * rng.noise()), decay * (1.0 + 0.15 * rng.noise()), amp * (1.0 + 0.2 * rng.noise()), rng.unit() * TAU))
-        .filter(|p| p.0 < RATE as f32 * 0.4)
-        .collect();
-    let (mut lp, mut bp) = (Lp::new(match r.click { Click::High(f) | Click::Low(f) => f, Click::Band(f, _) => f }), None);
-    if let Click::Band(f, q) = r.click {
-        bp = Some(Bp::new(f, q));
+    let v = variant as f32 / (VARIANTS - 1) as f32; // 0..1
+    let (dur, wet) = match m {
+        Material::Metal => (1.0, 0.16),
+        Material::Glass => (0.7, 0.14),
+        Material::Plastic | Material::Wood => (0.45, 0.12),
+        Material::Rubber | Material::Soft => (0.35, 0.1),
+    };
+    let mut out = vec![0.0f32; samples(dur)];
+    match m {
+        Material::Metal => {
+            let f0 = 1100.0 * (1.0 + 0.7 * v) * (1.0 + 0.05 * rng.noise());
+            // each mode with a slightly detuned twin (a shell's mode pairs), so the ring beats instead of a clean decay
+            let modes: Vec<(f32, f32, f32)> = shell_modes(&mut rng, 16, f0, 0.35, 1.35, 0.13, 0.0).into_iter().filter(|m| m.0 < 11000.0)
+                .flat_map(|(f, d, a)| [(f, d, 0.1 * a), (f * (1.0 + 0.002 + 0.006 * unit(hash(f.to_bits() as u64, 7))), d * 0.8, 0.06 * a)]).collect();
+            add_burst(&mut out, 0.0, 0.0015, Pass::High, 2500.0, 0.7, 1.0, &mut rng);
+            add_burst(&mut out, 0.0, 0.018, Pass::Band, 4500.0, 0.8, 1.2, &mut rng); // the clang
+            add_modes(&mut out, 0.0, &modes, &mut rng);
+            // it bounces: re-strikes closer and closer together, each quieter, exciting the modes differently
+            let (mut t, mut gap, mut g) = (0.0f32, 0.05 + 0.08 * rng.unit(), 0.6f32);
+            for _ in 0..2 + variant % 3 {
+                t += gap;
+                gap *= 0.55 + 0.2 * rng.unit();
+                g *= 0.45 + 0.25 * rng.unit();
+                let again: Vec<(f32, f32, f32)> = modes.iter().map(|&(f, d, a)| (f, d * 0.7, a * g * rng.unit())).collect();
+                add_burst(&mut out, t, 0.0012, Pass::High, 2500.0, 0.7, g, &mut rng);
+                add_burst(&mut out, t, 0.012, Pass::Band, 4500.0, 0.8, 1.2 * g, &mut rng);
+                add_modes(&mut out, t, &again, &mut rng);
+            }
+            out = unit_peak(out);
+            saturate(&mut out, 1.3);
+        }
+        Material::Glass => {
+            add_burst(&mut out, 0.0, 0.006, Pass::High, 900.0, 0.7, 4.0, &mut rng);
+            add_burst(&mut out, 0.0, 0.01, Pass::Band, 800.0, 1.0, 12.0, &mut rng); // the thunk of the hit itself
+            let modes: Vec<(f32, f32, f32)> = (0..10).map(|_| {
+                let f = log_uniform(&mut rng, 1600.0, 10000.0) * (1.0 + 0.15 * (v - 0.5));
+                (f, 0.12 * (1600.0 / f).powf(0.6) * (0.6 + 0.8 * rng.unit()), 0.1 + 0.25 * rng.unit())
+            }).collect();
+            add_modes(&mut out, 0.0, &modes, &mut rng);
+            // shards: tiny high pings scattered after the break
+            let mut t = 0.003f32;
+            for _ in 0..12 + 3 * variant {
+                t += -(1.0 - rng.unit()).max(1e-6).ln() * 0.035;
+                if t > dur * 0.6 {
+                    break;
+                }
+                let g = (0.15 + 0.5 * rng.unit()) * (-t / 0.25).exp();
+                let f = log_uniform(&mut rng, 3000.0, 12000.0);
+                add_modes(&mut out, t, &[(f, 0.006 + 0.025 * rng.unit(), g), (f * (1.4 + 0.8 * rng.unit()), 0.008, 0.5 * g)], &mut rng);
+                add_burst(&mut out, t, 0.0008, Pass::High, 4000.0, 0.7, 0.6 * g, &mut rng);
+            }
+        }
+        Material::Plastic => {
+            let f0 = 420.0 * (1.0 + 0.6 * v);
+            for (t, g) in [(0.0, 1.0), (0.02 + 0.05 * rng.unit(), 0.3), (0.08 + 0.06 * rng.unit(), 0.12)] {
+                add_burst(&mut out, t, 0.003, Pass::High, 6500.0, 0.7, 5.0 * g, &mut rng);
+                add_burst(&mut out, t, 0.02, Pass::Band, 2200.0 + 1500.0 * rng.unit(), 1.5, 4.0 * g, &mut rng);
+                let modes = shell_modes(&mut rng, 5, f0, 1.3, 1.2, 0.035, 0.6);
+                add_modes(&mut out, t, &modes.iter().map(|&(f, d, a)| (f, d, 0.1 * a * g)).collect::<Vec<_>>(), &mut rng);
+            }
+        }
+        Material::Wood => {
+            let f0 = 230.0 * (1.0 + 0.8 * v);
+            add_burst(&mut out, 0.0, 0.0015, Pass::Band, 2500.0, 0.9, 0.9, &mut rng);
+            add_burst(&mut out, 0.0, 0.012, Pass::Low, 300.0, 0.7, 1.2, &mut rng);
+            let modes: Vec<(f32, f32, f32)> = [1.0, 2.5, 4.3, 6.1, 8.4, 11.0].iter()
+                .map(|r| (f0 * r * (1.0 + 0.04 * rng.noise()), 0.07 / r.powf(0.8), 0.5 / r.sqrt())).collect();
+            add_modes(&mut out, 0.0, &modes, &mut rng);
+        }
+        Material::Rubber => {
+            add_burst(&mut out, 0.0, 0.018, Pass::Low, 400.0, 0.7, 1.0, &mut rng);
+            // a low mode whose pitch falls as the rubber relaxes
+            let (f0, mut ph) = (120.0 * (1.0 + 0.5 * v), 0.0f32);
+            for (i, o) in out.iter_mut().enumerate() {
+                let t = i as f32 / RATE as f32;
+                ph += TAU * f0 * (1.0 + 0.4 * (-t / 0.015).exp()) / RATE as f32;
+                *o += 0.8 * ph.sin() * (-t / 0.05).exp() * (t / 0.001).min(1.0);
+            }
+        }
+        Material::Soft => {
+            add_burst(&mut out, 0.0, 0.022, Pass::Low, 700.0 * (1.0 + 0.4 * v), 0.7, 1.0, &mut rng);
+            add_burst(&mut out, 0.002, 0.035, Pass::Band, 2500.0, 1.0, 0.15, &mut rng);
+        }
     }
-    const BEND: f32 = 0.012; // s: how fast the starting pitch drop settles
-    let n = samples(r.dur);
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let t = i as f32 / RATE as f32;
-        let warped = t + r.drop * BEND * (1.0 - (-t / BEND).exp()); // phase time of a pitch that starts (1 + drop) high
-        let ring: f32 = parts.iter().map(|&(f, d, a, ph)| a * (TAU * f * warped + ph).sin() * (-t / d).exp()).sum();
-        let w = rng.noise();
-        let c = match (&r.click, bp.as_mut()) {
-            (Click::High(_), _) => w - lp.run(w),
-            (Click::Low(_), _) => lp.run(w),
-            (Click::Band(..), Some(b)) => b.run(w),
-            (Click::Band(..), None) => 0.0,
-        };
-        let attack = (t / 0.0004).min(1.0);
-        out.push((ring + c * r.click_amp * (-t / r.click_decay).exp()) * attack);
-    }
-    finish(&mut out, 0.9, 0.3 * r.dur);
+    let mut out = unit_peak(out);
+    room(&mut out, wet, 0.8);
+    finish(&mut out, 0.9, 0.3 * dur);
     out
 }
 
@@ -1064,6 +1261,53 @@ mod tests {
             check_buffer(&name, &s);
             if let Some(d) = &dump {
                 std::fs::write(d.join(format!("{name}.wav")), wav(&s)).unwrap();
+            }
+        }
+    }
+
+    /// Share of the energy of `s` that a filter keeps.
+    fn share(s: &[f32], keep: impl Fn(&mut Svf, &mut Svf, f32) -> f32) -> f32 {
+        let (mut a, mut b) = (Svf::new(), Svf::new());
+        let kept: f32 = s.iter().map(|&x| keep(&mut a, &mut b, x).powi(2)).sum();
+        kept / s.iter().map(|x| x * x).sum::<f32>()
+    }
+
+    fn sub(a: &mut Svf, b: &mut Svf, x: f32) -> f32 {
+        b.run(a.run(x, 60.0, 0.7).0, 60.0, 0.7).0
+    }
+
+    fn mid(a: &mut Svf, b: &mut Svf, x: f32) -> f32 {
+        b.run(a.run(x, 250.0, 0.7).2, 2000.0, 0.7).0
+    }
+
+    fn high(a: &mut Svf, b: &mut Svf, x: f32) -> f32 {
+        b.run(a.run(x, 2000.0, 0.7).2, 2000.0, 0.7).2
+    }
+
+    #[test]
+    fn explosions_are_a_sharp_broadband_blast_not_a_tonal_boom() {
+        for b in [Blast { yld: 0.5, shaped: 0.0 }, Blast { yld: 4.0, shaped: 0.0 }, Blast { yld: 0.5, shaped: 1.0 }] {
+            let s = explosion(b);
+            let first = &s[..samples(0.2)];
+            let (lo, md) = (share(first, sub), share(first, mid));
+            assert!(lo < 0.2 && md > 0.25, "{b:?}: below 60 Hz {lo:.2}, 250 Hz - 2 kHz {md:.2}");
+            // the shock comes at once: within 2 ms at least half the peak (a big blast's body may swell past it later)
+            let onset = peak(&s[..samples(0.002)]) / peak(&s);
+            assert!(onset > 0.5, "{b:?}: onset {onset:.2} of the peak");
+        }
+    }
+
+    #[test]
+    fn glass_and_metal_hits_are_bright_and_short() {
+        for m in [Material::Glass, Material::Metal] {
+            for v in 0..VARIANTS {
+                let s = impact(m, v);
+                let h = share(&s[..samples(0.05)], high);
+                assert!(h > 0.4, "{m:?} {v}: above 2 kHz {h:.2}");
+                // -40 dB within 0.6 s, as recorded hits are
+                let rms = |p: &[f32]| (p.iter().map(|x| x * x).sum::<f32>() / p.len() as f32).sqrt();
+                let (start, late) = (rms(&s[..samples(0.01)]), rms(&s[samples(0.6)..samples(0.62)]));
+                assert!(late < start * 0.01, "{m:?} {v}: {late} vs {start}");
             }
         }
     }
