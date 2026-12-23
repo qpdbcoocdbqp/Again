@@ -59,6 +59,36 @@ pub struct Cache {
 }
 
 impl Cache {
+    /// Forget the materials and textures of asset `name`, and whether its looks are used, so that they are made again
+    /// from its new data.
+    pub fn forget(&mut self, name: &str) {
+        self.materials.retain(|k, _| k.0 != name);
+        self.images.retain(|k, _| k.0 != name);
+        self.use_looks.remove(name);
+    }
+
+    /// How many materials are held.
+    pub fn count(&self) -> usize {
+        self.materials.len()
+    }
+
+    /// The assets that have materials held, sorted.
+    #[cfg(test)]
+    pub fn assets(&self) -> Vec<String> {
+        let mut a: Vec<String> = self.materials.keys().map(|k| k.0.clone()).collect();
+        a.sort();
+        a.dedup();
+        a
+    }
+
+    /// Hold a stand-in material, texture and looks flag for part `part` of asset `name`.
+    #[cfg(test)]
+    pub fn insert_for_test(&mut self, name: &str, part: usize) {
+        self.materials.insert((name.to_string(), Key::Part(part)), Handle::default());
+        self.images.insert((name.to_string(), part), None);
+        self.use_looks.insert(name.to_string(), true);
+    }
+
     /// The material of a piece of `chunk` (part `part`) of asset `name`, loaded from `data/<name>`.
     #[allow(clippy::too_many_arguments, reason = "the piece, its asset and the two Bevy asset stores")]
     pub fn piece(&mut self, data: &Path, name: &str, asset: &Asset, chunk: &str, part: usize,

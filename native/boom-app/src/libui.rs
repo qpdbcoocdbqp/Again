@@ -86,6 +86,16 @@ impl Library {
         self.jobs.busy()
     }
 
+    /// An import (import.rs) ended: say so here and list what is on disk now (`list`: in Downloaded only, where imports are).
+    pub fn imported(&mut self, note: String, list: bool) {
+        self.note = note;
+        if list {
+            self.only_downloaded = true;
+            self.page = 0;
+        }
+        self.refresh_rows();
+    }
+
     /// Self-test: log how the download ended and what is on disk, then delete the asset again.
     pub fn selftest_finish(&mut self, name: &str) {
         let job = self.jobs.latest(&Kind::Download(name.to_string()));
@@ -169,7 +179,7 @@ pub fn spawn(commands: &mut Commands) {
             Interaction::default(), // over the window: the scene behind does not get the clicks
             RelativeCursorPosition::default(),
             LibPanel,
-            Node { width: px(860), max_width: percent(96), max_height: percent(100), overflow: Overflow::clip_y(), flex_wrap: FlexWrap::NoWrap, flex_direction: FlexDirection::Column, row_gap: px(8), padding: UiRect::all(px(14)),
+            Node { width: px(980), max_width: percent(96), max_height: percent(100), overflow: Overflow::clip_y(), flex_wrap: FlexWrap::NoWrap, flex_direction: FlexDirection::Column, row_gap: px(8), padding: UiRect::all(px(14)),
                 border_radius: BorderRadius::all(px(10)), ..default() },
             BackgroundColor(PANEL_BG.with_alpha(0.97)),
             children![
@@ -184,6 +194,7 @@ pub fn spawn(commands: &mut Commands) {
                             Node { min_width: px(190), flex_shrink: 0.0, height: px(30), padding: UiRect::horizontal(px(10)), justify_content: JustifyContent::Center, align_items: AlignItems::Center,
                                 border_radius: BorderRadius::all(px(6)), ..default() },
                             BackgroundColor(BUTTON_BG), children![(LibOnlyLabel, text("Downloaded only", 14.0))]),
+                        crate::import::import_button(),
                         button(Cmd::Sync, "Sync catalog", 120.0),
                         button(Cmd::Close, "Close", 70.0),
                     ]),
@@ -346,7 +357,7 @@ pub fn view(mut commands: Commands, mut lib: ResMut<Library>, game: Res<Game>, m
         (_, false) => lib.note.clone(),
         (Some(j), true) => match &j.state { State::Done(m) => m.clone(), State::Error(m) => format!("Sync failed: {m}"), _ => String::new() },
         (None, true) if !lib.synced => "The catalog is empty: press Sync catalog.".into(),
-        (None, true) => "Type to search, wheel / PgUp / PgDn change page, Esc or a click outside closes. Download fetches an asset, Add puts it in the scene.".into(),
+        (None, true) => "Type to search, wheel / PgUp / PgDn change page, Esc or a click outside closes. Download fetches an asset, Add puts it in the scene. Import glb... (or drop a .glb on the window) brings in a Blender export.".into(),
     };
     for mut t in &mut status {
         t.0 = line.clone();
@@ -364,7 +375,10 @@ pub fn view(mut commands: Commands, mut lib: ResMut<Library>, game: Res<Game>, m
     let Ok(list) = list.single() else { return };
     commands.entity(list).despawn_children();
     for r in &lib.rows {
-        let (state, busy) = lib.status(r);
+        let (mut state, busy) = lib.status(r);
+        if r.local != Local::Absent && lib.data.join(&r.name).join(library::IMPORT_MARKER).exists() {
+            state = if state.is_empty() { "imported".into() } else { format!("{state}, imported") };
+        }
         let sure = lib.confirm.as_deref() == Some(&r.name);
         let mut buttons: Vec<(Cmd, &str, f32)> = vec![];
         if !busy {

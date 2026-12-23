@@ -25,6 +25,7 @@ use bevy::ui::RelativeCursorPosition;
 use bevy::window::{CursorIcon, PresentMode, PrimaryWindow, SystemCursorIcon};
 mod bench;
 mod fx;
+mod import;
 mod libui;
 mod look;
 mod materials;
@@ -488,6 +489,7 @@ fn main() {
         .insert_resource(ClearColor(look::BACKDROP))
         .insert_resource(game)
         .insert_resource(library)
+        .add_plugins(import::ImportPlugin) // after the Game resource: drop a .glb on the window, Library > Import glb...
         .add_systems(Startup, setup)
         .add_systems(PreUpdate, drive.after(bevy::input::InputSystems).run_if(|| std::env::var_os("BOOM_DRIVE").is_some()))
         .add_systems(Update, (
@@ -1163,13 +1165,13 @@ fn run_pending(mut game: ResMut<Game>) {
     }
 }
 
-fn busy_overlay(game: Res<Game>, mut root: Query<&mut Node, With<BusyRoot>>, mut text: Query<&mut Text, With<BusyText>>) {
-    let label = game.pending.as_ref().map(|p| p.label);
+fn busy_overlay(game: Res<Game>, imp: Res<import::Importer>, mut root: Query<&mut Node, With<BusyRoot>>, mut text: Query<&mut Text, With<BusyText>>) {
+    let label = game.pending.as_ref().map(|p| p.label.to_string()).or_else(|| imp.label());
     for mut n in &mut root {
         n.display = if label.is_some() { Display::Flex } else { Display::None };
     }
     for mut t in &mut text {
-        t.0 = label.unwrap_or("").to_string();
+        t.0 = label.clone().unwrap_or_default();
     }
 }
 
