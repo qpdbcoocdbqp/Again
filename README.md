@@ -140,26 +140,36 @@ bounds with `physics.json`. `bpy` and `usd-core` (`pxr`) cannot be imported in o
 
 ## Blender version (add-on)
 
-The same game inside Blender: the sandbox and the levels of `levels.yaml`, click-to-place charges (surface / inside,
-blast / shaped, any yield up to the level's cap), detonate, Again (replays the identical explosion), New seed, Reset,
-and the result card with goals, stars and hints. Blender's own rigid bodies cannot take the blast's impulses, so the
-physics is the native engine (`native/boom-sim`, the Rapier port of `native/boom-core`) and Blender plays its
-recording back as keyframes, then renders it.
+The same game inside Blender, as a sandbox (no levels): arrange the scene with the Move tool, click-to-place charges
+(surface / inside, blast / shaped, up to 8 charges of yield up to 2.0), detonate, Again (replays the identical
+explosion), New seed, Reset, and the result card. A Library panel browses the SimReady catalog and downloads more
+assets. Blender's own rigid bodies cannot take the blast's impulses, so the physics is the native engine
+(`native/boom-sim serve`, a session around the Rapier `Sim` and Move tool rules of `native/boom-core`), and Blender
+plays its recording back as keyframes, then renders it.
 
 ```bash
 cd native && cargo build --release -p boom-sim && cd ..   # once: the engine
 blender --python app/boom/blendgame/start.py              # Blender app: sidebar (N) > Boom
-python -m app.boom.blendgame.play --level clear_out --charge tv1/c0:2.0 --render out.png   # headless (bpy module)
+python -m app.boom.blendgame.play --add monitor_c01 --op obj2:mount=wall --charge obj2/c0:1.5 --render out.png   # headless (bpy module)
 ```
 
-In the Boom tab: pick a level (or Sandbox + an object), **Open**, then **Aim** and click the object. While Aim runs, the
-web game's keys work: Space detonate / replay, R again, N new seed, Backspace reset, Ctrl+Z undo, Del clear,
-I inside, T blast / shaped, [ ] yield, Esc stop aiming. Clicking a charge marker removes it. Only assets with game data
-(`data/<asset>/boom/`, built by `python -m app.boom.prepare <asset>` or the web game) can be opened.
+In the Boom tab: pick an object, **New scene**, then **Play** and pick a tool (C / M):
 
-`play` charges are `OBJECT/CHUNK:YIELD[:shaped][:inside]`, placed on the chunk's vertex nearest its centroid;
-`--new-seed`, `--json`, `--frame N|end`, `--save run.blend` are optional. Not ported yet: the move tool, adding
-objects, the library, effects, sound and saved progress.
+- **Charge**: click the object to place a charge; clicking a charge marker removes it. Keys: I inside, T blast /
+  shaped, [ ] yield (Shift: ×5), Ctrl+Z undo the last charge, Del clear.
+- **Move**: click selects, drag moves (dropped onto another object it stacks there), Shift+drag turns or tips it.
+  The sidebar has Flip, Turn, Reset pose, Floor / Ceiling / Wall, Remove, Undo move and Add (at most 8 objects).
+  Keys: Del remove, Ctrl+Z undo the last move, Esc deselect.
+- Both: Space detonate / replay, R again, N new seed, Backspace reset, Esc stop.
+
+The **Library** panel searches the catalog (`data/catalog.db`; **Sync catalog** builds it), downloads an asset and builds
+its game data in the background (with the project's Python, `$BOOM_PYTHON` or `~/.venv`: Blender's own has no USD),
+adds a downloaded asset to the scene, or deletes it. Only assets with game data (`data/<asset>/boom/`) can be played.
+
+`play` builds the sandbox from `--asset` (obj1) and each `--add` (obj2, ...), applies each `--op OBJECT:turn|flip|reset|
+remove|mount=floor|ceiling|wall`, then places the charges `OBJECT/CHUNK:YIELD[:shaped][:inside]` (on the chunk's vertex
+nearest its centroid). `--new-seed`, `--json`, `--frame N|end`, `--save run.blend` are optional. Not ported yet:
+effects, sound and saved scenes.
 
 ## Game keys (web)
 

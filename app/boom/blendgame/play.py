@@ -1,12 +1,15 @@
 """Play the Blender game headless (the bpy module), for scripted runs, checks and renders.
 
-    python -m app.boom.blendgame.play --level clear_out --charge tv1/c0:2.0 --render out.png
-    python -m app.boom.blendgame.play --asset monitor_c01 --charge obj1/c12:1.0:shaped --charge obj1/c3:0.5:inside
-    python -m app.boom.blendgame.play --level glass_only --charge tv1/c0:0.1:shaped --new-seed --save run.blend
+    python -m app.boom.blendgame.play --asset monitor_c01 --charge obj1/c0:2.0 --render out.png
+    python -m app.boom.blendgame.play --charge obj1/c12:1.0:shaped --charge obj1/c3:0.5:inside --new-seed --save run.blend
+    python -m app.boom.blendgame.play --add monitor_c01 --op obj2:mount=wall --op obj1:turn --charge obj2/c0:1.5
 
-A charge is OBJECT/CHUNK:YIELD[:shaped][:inside], placed like the tests of the other versions place it (Sim::charge_at):
-on the chunk's vertex nearest its area centroid, with that vertex's normal. Prints the result card and, with --json,
-the statistics as JSON. --render writes a PNG of --frame (a number or "end"; default end).
+The scene is the sandbox: --asset as obj1, then every --add (obj2, obj3, ... on free floor). An --op is a Move tool
+action OBJECT:turn | flip | reset | remove | mount=floor|ceiling|wall (flip as seen from the game camera), applied in
+order before the charges. A charge is OBJECT/CHUNK:YIELD[:shaped][:inside], placed like the tests of the other
+versions place it (Sim::charge_at): on the chunk's vertex nearest its area centroid, with that vertex's normal. Prints
+the result card and, with --json, the statistics as JSON. --render writes a PNG of --frame (a number or "end";
+default end).
 """
 
 import argparse
@@ -53,6 +56,25 @@ def parse_charge(s: str) -> dict:
     )
 
 
+def move(s: str) -> str | None:
+    """One --op: OBJECT:turn | flip | reset | remove | mount=TO. An error message if it is refused."""
+    obj, _, op = s.partition(":")
+    op, _, arg = op.partition("=")
+    if obj not in {o["id"] for o in game.S.spec["objects"]}:
+        return f"no object {obj}"
+    if op == "turn":
+        return game.turn(obj)
+    if op == "flip":
+        return game.flip(ui.camera_right(game.bpy.context), obj)
+    if op == "reset":
+        return game.reset_pose(obj)
+    if op == "remove":
+        return game.remove_object(obj)
+    if op == "mount" and arg in ("floor", "ceiling", "wall"):
+        return game.mount(arg, obj)
+    return f"unknown op {op}{'=' + arg if arg else ''}"
+
+
 def render(path: str, frame: str, engine_name: str):
     sc = game.bpy.context.scene
     sc.frame_set(sc.frame_end if frame == "end" else int(frame))
@@ -68,9 +90,10 @@ def render(path: str, frame: str, engine_name: str):
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--level")
     p.add_argument("--asset", default="monitor_c01")
     p.add_argument("--seed", type=int)
+    p.add_argument("--add", action="append", default=[], help="add an object (asset) to the scene")
+    p.add_argument("--op", action="append", default=[], help="Move tool action OBJECT:OP[=ARG]")
     p.add_argument("--charge", action="append", default=[])
     p.add_argument(
         "--inner",
@@ -90,36 +113,17 @@ def main(argv=None) -> int:
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
     game.bpy.ops.wm.read_factory_settings(use_empty=True)
-    if a.level:
-        lv = next((l for l in ui.levels() if l["id"] == a.level), None)
-        if lv is None:
-            print(
-                f"unknown level {a.level}; levels: {', '.join(l['id'] for l in ui.levels())}",
-                file=sys.stderr,
-            )
+    game.open_sandbox(a.asset, game.DEFAULT_SEED if a.seed is None else a.seed, not a.inner)
+    for asset in a.add:
+        err = game.add_object(asset)
+        if err:
+            print(f"add {asset}: {err}", file=sys.stderr)
             return 2
-        game.open_scene(
-            {
-                **lv["scene"],
-                "skip_covered": not a.inner,
-                **({"seed": a.seed} if a.seed is not None else {}),
-            },
-            lv,
-        )
-    else:
-        game.open_scene(
-            {
-                "seed": 42 if a.seed is None else a.seed,
-                "skip_covered": not a.inner,
-                "objects": [
-                    {
-                        "id": "obj1",
-                        "asset": a.asset,
-                        "pose": {"pos": [0, 0, 0], "yaw": 0},
-                    }
-                ],
-            }
-        )
+    for o in a.op:
+        err = move(o)
+        if err:
+            print(f"op {o}: {err}", file=sys.stderr)
+            return 2
     for s in a.charge:
         err = game.place(parse_charge(s))
         if err:
