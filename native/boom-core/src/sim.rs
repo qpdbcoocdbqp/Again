@@ -712,8 +712,13 @@ impl Sim {
             let pc = self.detach(it.col);
             let object = pc.object;
             let parts: Vec<Piece> = if it.k >= 2 {
-                let frags = fracture(&pc.geom, [local_blast.x, local_blast.y, local_blast.z], it.k, &mut self.rng[object]);
+                // a closed chunk breaks into closed solids (cap faces where it was cut), and so does a fragment of one
+                let closed = pc.closed || pc.geom.inner.iter().any(|&b| b);
+                let frags = fracture(&pc.geom, [local_blast.x, local_blast.y, local_blast.z], it.k, closed, &mut self.rng[object]);
                 if frags.len() < 2 { vec![pc] } else {
+                    // The collider is the hull of the whole fragment, cap faces included, so a solid piece collides
+                    // as it is drawn. Mass goes by outer surface area (`m.area` leaves the caps out), as before: the
+                    // fragments' masses still add up to the chunk's.
                     frags.into_iter().enumerate().map(|(i, (g, m))| {
                         let hull = crate::geom::hull_points(&g, &m, pc.shell.max(MIN_COLLIDER_THICKNESS));
                         Piece { id: format!("{}.{}", pc.id, i), object, chunk: pc.chunk.clone(), kind: pc.kind.clone(), part: pc.part, mass: pc.mass * m.area / pc.m.area,
