@@ -5,7 +5,7 @@ use crate::asset::Asset;
 use crate::fracture::{fracture, rng_for, Rng};
 use crate::geom::{Geom, Measure, MIN_COLLIDER_THICKNESS};
 use rapier3d::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -52,24 +52,24 @@ const fn v(a: [f32; 3]) -> Vector {
 
 // ---------------------------------------------------------------- scene (scene.js)
 /// Where an object hangs when it is not on the floor: its heaviest body is held fixed until a blast tears it off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mount {
     Ceiling,
     Wall,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Pose3 {
     pub pos: [f32; 3],
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mount: Option<Mount>,
     #[serde(default)]
     pub yaw: f32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rot: Option<[f32; 4]>,
 }
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Object {
     pub id: String,
     pub asset: String,
