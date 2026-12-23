@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["boom-core", "boom-app"]
+members = ["boom-core", "boom-app", "boom-sim"]
 
 # Fast dependencies even in debug builds (Bevy and Rapier are slow unoptimised).
 [profile.dev]
