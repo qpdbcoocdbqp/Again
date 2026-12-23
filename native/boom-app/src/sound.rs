@@ -392,10 +392,11 @@ fn saturate(buf: &mut [f32], drive: f32) {
     buf.iter_mut().for_each(|x| *x = (drive * *x / m).tanh() / norm);
 }
 
-/// The room, about 12 x 12 x 4 m: early reflections off floor, ceiling and walls, then an 8-line feedback delay
-/// network (Householder mixing, highs damped in the loop) with the given RT60. Adds `wet` of it to `buf`.
+/// The room, about 12 x 12 x 4 m: early reflections off floor, ceiling and walls (lowpassed at `lp` Hz), then an
+/// 8-line feedback delay network (Householder mixing, highs damped in the loop) with the given RT60, `late` of it.
+/// Adds `wet` of it all to `buf`.
 #[allow(clippy::needless_range_loop, reason = "eight delay lines advanced in lock step")]
-fn room(buf: &mut [f32], wet: f32, rt60: f32) {
+fn room(buf: &mut [f32], wet: f32, rt60: f32, lp: f32, late_gain: f32) {
     const TAPS: [(f32, f32); 8] = [(0.0031, 0.62), (0.0079, 0.48), (0.0117, 0.42), (0.0173, 0.36), (0.0239, 0.30), (0.0298, 0.26),
         (0.0361, 0.22), (0.0437, 0.18)];
     const LINES: [usize; 8] = [1297, 1571, 1823, 2089, 2381, 2621, 2903, 3167];
@@ -403,13 +404,13 @@ fn room(buf: &mut [f32], wet: f32, rt60: f32) {
     let mut early = vec![0.0f32; n];
     for (d, g) in TAPS {
         let k = samples(d);
-        let mut lp = Lp::new(6000.0); // walls absorb the highs
+        let mut wall = Lp::new(lp); // walls absorb some highs
         for i in k..n {
-            early[i] += g * lp.run(buf[i - k]);
+            early[i] += g * wall.run(buf[i - k]);
         }
     }
     let gains = LINES.map(|l| 10f32.powf(-3.0 * l as f32 / (RATE as f32 * rt60)));
-    let a = 1.0 - (-TAU * 5000.0 / RATE as f32).exp();
+    let a = 1.0 - (-TAU * lp * (5.0 / 6.0) / RATE as f32).exp();
     let mut lines: Vec<Vec<f32>> = LINES.iter().map(|&l| vec![0.0; l]).collect();
     let (mut pos, mut damp) = ([0usize; 8], [0.0f32; 8]);
     for i in 0..n {
@@ -427,7 +428,7 @@ fn room(buf: &mut [f32], wet: f32, rt60: f32) {
             lines[j][pos[j]] = if j % 2 == 0 { input } else { -input } * 0.5 + damp[j];
             pos[j] = (pos[j] + 1) % LINES[j];
         }
-        buf[i] += wet * (early[i] + 0.35 * late);
+        buf[i] += wet * (early[i] + late_gain * late);
     }
 }
 
@@ -460,32 +461,52 @@ fn friedlander(t: f32, t_pos: f32) -> f32 {
 }
 
 /// The explosion, layered the way recorded blasts are (Farnell, Designing Sound, practical 31: shock wave, fireball,
-/// blast noise; game-audio layering: transient, body, low end, debris, room): a shock (Friedlander pulse, the N-wave
-/// heard up close), a noise roar whose lowpass sweeps down as it holds and dies (turbulent, never a clean envelope), a
-/// low fireball rumble (filtered noise, not a sine), debris grains, soft saturation for density, the shock again on
-/// top so its edge stays sharp, then the room. Scales go with the cube root of the yield (blast scaling): bigger is
-/// longer, darker and lower; shaped charges are sharper (shorter shock, brighter roar, less rumble).
-/// Tuned against CC0 recordings (firecrackers indoors and out, 4 kg TNT, dynamite): onset within a millisecond, most
-/// energy 250 Hz - 2 kHz in the first 0.2 s with little below 60 Hz, -40 dB after 0.5 - 1.3 s indoors.
+/// blast noise; game-audio layering: transient, body, low end, debris, room), heard close by in a room:
+/// - a shock, the N-wave heard up close (Friedlander pulse: instant rise, positive phase a fraction of a millisecond);
+/// - a crack, broadband noise highpassed near 1.5 kHz, rising in 0.2 ms and gone in some 30 ms: the snap that tells a
+///   charge from a thump; it and the shock go on top of the saturated body so the onset stays the loudest moment;
+/// - a roar, noise whose lowpass opens at 12 kHz and sweeps down as it holds and dies (turbulent, never a clean
+///   envelope);
+/// - a fireball rumble (filtered noise, not a sine) that swells in after the crack instead of masking it;
+/// - debris grains; soft saturation for density; a 2 - 5 kHz presence lift; then a bright, short room.
+///
+/// Scales go with the cube root of the yield (blast scaling): bigger is longer, darker and lower in the tail, while
+/// every size keeps the crack; shaped charges are sharpest (shorter shock, brighter crack and roar, less rumble).
+/// Tuned against CC0 recordings (firecrackers indoors and out, 4 kg TNT, dynamite): peak within a millisecond of the
+/// onset, little below 250 Hz in the first 100 ms, -40 dB after 0.5 - 1.3 s indoors.
 pub fn explosion(b: Blast) -> Vec<f32> {
     let c = b.rel().cbrt(); // 0.46 (0.05) .. 2.5 (8 full charges)
     let s = b.shaped.clamp(0.0, 1.0);
     let mut rng = Rng::new(hash((b.yld * 1000.0) as u64, (s * 100.0) as u64));
     let dur = (1.5 + 0.7 * c).min(4.0);
     let n = samples(dur);
-    // 1. shock
-    let t_pos = 0.0018 * c * (1.0 - 0.45 * s);
-    let shock: Vec<f32> = (0..samples(10.0 * t_pos).min(n)).map(|i| friedlander(i as f32 / RATE as f32, t_pos)).collect();
-    // 2. roar and 3. fireball rumble
+    // 1. shock: positive phase 0.3 - 0.6 ms
+    let t_pos = 0.0004 * c.sqrt() * (1.0 - 0.4 * s);
+    let shock: Vec<f32> = (0..samples(12.0 * t_pos).min(n)).map(|i| friedlander(i as f32 / RATE as f32, t_pos)).collect();
+    // 2. crack: a 0.6 ms spike, then a 5 - 13 ms tail
+    let crack_tau = (0.005 + 0.003 * c) * (1.0 - 0.3 * s);
+    let crack_hp = 1500.0 * (1.0 + 0.5 * s) / c.powf(0.2);
+    let (mut hp1, mut hp2) = (Svf::new(), Svf::new());
+    let crack: Vec<f32> = (0..samples(8.0 * crack_tau).min(n))
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let (_, _, h) = hp1.run(rng.noise(), crack_hp, 0.7);
+            let (_, _, h) = hp2.run(h, crack_hp, 0.7);
+            h * (1.0 - (-t / 0.0001).exp()) * (0.6 * (-t / 0.0006).exp() + 0.4 * (-t / crack_tau).exp())
+        })
+        .collect();
+    // 3. roar (lowpass from about 10 kHz down to 250 - 1300 Hz in 60 - 160 ms) and 4. fireball rumble (swells in
+    // over 20 - 50 ms)
     let hold = (0.015 + 0.06 * c * c) * (1.0 - 0.4 * s);
     let tau = (0.06 + 0.10 * c.powf(1.5)) * (1.0 - 0.35 * s);
-    let f_hi = 3200.0 * (1.0 + 0.8 * s) / c.powf(0.3);
+    let f_hi = (10000.0 * (1.0 + 0.2 * s) / c.powf(0.25)).min(16000.0);
     let f_lo = (900.0 / c.powf(0.6)).clamp(250.0, 2000.0) * (1.0 + 0.5 * s);
-    let sweep = 0.12 + 0.25 * c;
+    let sweep = 0.035 + 0.05 * c;
     let (mut roar_f, mut roar_hp, mut low1, mut low2, mut low_hp) = (Svf::new(), Svf::new(), Svf::new(), Svf::new(), Svf::new());
     let (mut wob, mut wob_low) = (Wobble::new(0.03, &mut rng), Wobble::new(0.05, &mut rng));
     let mut roar = vec![0.0f32; n];
     let mut low = vec![0.0f32; n];
+    let low_rise = 0.03 * c.sqrt();
     for i in 0..n {
         let t = i as f32 / RATE as f32;
         let attack = 1.0 - (-t / 0.002).exp();
@@ -498,12 +519,12 @@ pub fn explosion(b: Blast) -> Vec<f32> {
         let (l1, _, _) = low1.run(rng.noise(), fl, 0.8);
         let (l2, _, _) = low2.run(l1, fl, 0.8);
         let (_, _, l2) = low_hp.run(l2, 50.0, 0.7); // the room and small speakers carry little below 50 Hz
-        let env_low = (1.0 - (-t / 0.006).exp()) * (-t / (0.08 + 0.12 * c)).exp();
+        let env_low = (1.0 - (-t / low_rise).exp()).powi(2) * (-t / (0.06 + 0.11 * c)).exp();
         low[i] = l2 * env_low * (1.0 + 0.4 * wob_low.at(i, &mut rng));
     }
-    // 4. debris: short band-passed grains, dense at first, then sparse
+    // 5. debris: short band-passed grains, dense at first, then sparse
     let mut debris = vec![0.0f32; n];
-    let mut t = 0.015f32;
+    let mut t = 0.008f32;
     loop {
         let rate = 320.0 * c * (-t / 0.45).exp() + 4.0;
         t += -(1.0 - rng.unit()).max(1e-6).ln() / rate;
@@ -511,22 +532,30 @@ pub fn explosion(b: Blast) -> Vec<f32> {
             break;
         }
         let (i0, len) = (samples(t), samples(0.002 + 0.010 * rng.unit()));
-        let f = 1200.0 * 6.0f32.powf(rng.unit());
+        let f = 1200.0 / c.powf(0.3) * 8.0f32.powf(rng.unit());
         let amp = rng.unit().powi(3) * (-t / 0.25).exp();
         let mut bp = Bp::new(f, 2.0 + 4.0 * rng.unit());
         for k in 0..len.min(n.saturating_sub(i0)) {
             debris[i0 + k] += amp * bp.run(rng.noise()) * (-(k as f32) / (len as f32 * 0.3)).exp();
         }
     }
-    let (shock, roar, low, debris) = (unit_peak(shock), unit_peak(roar), unit_peak(low), unit_peak(debris));
+    let (shock, crack, roar, low, debris) = (unit_peak(shock), unit_peak(crack), unit_peak(roar), unit_peak(low), unit_peak(debris));
     let mut out = vec![0.0f32; n];
     mix(&mut out, &roar, 0.7 + 0.1 * s);
-    mix(&mut out, &low, (0.12 + 0.25 * c.min(2.0)) * (1.0 - 0.5 * s));
-    mix(&mut out, &debris, 0.12);
+    mix(&mut out, &low, (0.08 + 0.2 * c.min(2.5)) * (1.0 - 0.5 * s));
+    mix(&mut out, &debris, 0.15);
+    mix(&mut out, &crack, 0.2); // some of the crack through the saturation, for grit
     saturate(&mut out, 1.4 + 0.5 * c);
-    // the shock goes on top of the saturated body, so its edge stays sharp
-    mix(&mut out, &shock, 1.5 + 0.5 * s);
-    room(&mut out, 0.55, 0.8);
+    // the crack and shock go on top of the saturated body, so the onset stays sharp and the loudest
+    mix(&mut out, &crack, 1.1 * (1.0 + 0.2 * s));
+    mix(&mut out, &shock, 2.0 * (1.0 + 0.3 * s));
+    // presence: a broad lift around 3.5 kHz
+    let mut pres = Svf::new();
+    for x in out.iter_mut() {
+        let (_, band, _) = pres.run(*x, 3500.0, 0.8);
+        *x += 0.3 * band;
+    }
+    room(&mut out, 0.4, 0.6, 11000.0, 0.25);
     finish(&mut out, 0.95, 0.25 * dur);
     out
 }
@@ -671,7 +700,7 @@ pub fn impact(m: Material, variant: usize) -> Vec<f32> {
         }
     }
     let mut out = unit_peak(out);
-    room(&mut out, wet, 0.8);
+    room(&mut out, wet, 0.8, 6000.0, 0.35);
     finish(&mut out, 0.9, 0.3 * dur);
     out
 }
@@ -1272,28 +1301,28 @@ mod tests {
         kept / s.iter().map(|x| x * x).sum::<f32>()
     }
 
-    fn sub(a: &mut Svf, b: &mut Svf, x: f32) -> f32 {
-        b.run(a.run(x, 60.0, 0.7).0, 60.0, 0.7).0
-    }
-
-    fn mid(a: &mut Svf, b: &mut Svf, x: f32) -> f32 {
-        b.run(a.run(x, 250.0, 0.7).2, 2000.0, 0.7).0
-    }
-
     fn high(a: &mut Svf, b: &mut Svf, x: f32) -> f32 {
         b.run(a.run(x, 2000.0, 0.7).2, 2000.0, 0.7).2
     }
 
+    fn low(a: &mut Svf, b: &mut Svf, x: f32) -> f32 {
+        b.run(a.run(x, 250.0, 0.7).0, 250.0, 0.7).0
+    }
+
     #[test]
-    fn explosions_are_a_sharp_broadband_blast_not_a_tonal_boom() {
-        for b in [Blast { yld: 0.5, shaped: 0.0 }, Blast { yld: 4.0, shaped: 0.0 }, Blast { yld: 0.5, shaped: 1.0 }] {
+    fn explosions_open_with_a_crisp_crack_not_a_muffled_thump() {
+        for b in blasts().into_iter().map(|(_, b)| b) {
             let s = explosion(b);
-            let first = &s[..samples(0.2)];
-            let (lo, md) = (share(first, sub), share(first, mid));
-            assert!(lo < 0.2 && md > 0.25, "{b:?}: below 60 Hz {lo:.2}, 250 Hz - 2 kHz {md:.2}");
-            // the shock comes at once: within 2 ms at least half the peak (a big blast's body may swell past it later)
-            let onset = peak(&s[..samples(0.002)]) / peak(&s);
-            assert!(onset > 0.5, "{b:?}: onset {onset:.2} of the peak");
+            // the crack is the loudest moment, and it comes at once
+            let p = s.iter().position(|x| x.abs() == peak(&s)).unwrap();
+            assert!(p < samples(0.001), "{b:?}: peak at {:.2} ms", p as f32 / RATE as f32 * 1000.0);
+            // bright at first: mostly above 2 kHz in the first 50 ms, little below 250 Hz in the first 100 ms
+            let (hi, lo) = (share(&s[..samples(0.05)], high), share(&s[..samples(0.1)], low));
+            assert!(hi > 0.4 && lo < 0.35, "{b:?}: above 2 kHz {hi:.2}, below 250 Hz {lo:.2}");
+            // then a body, not a click: still within 20 dB of the onset 50 - 100 ms in
+            let rms = |p: &[f32]| (p.iter().map(|x| x * x).sum::<f32>() / p.len() as f32).sqrt();
+            let (onset, body) = (rms(&s[..samples(0.01)]), rms(&s[samples(0.05)..samples(0.1)]));
+            assert!(body > onset * 0.1, "{b:?}: body {body} vs onset {onset}");
         }
     }
 
