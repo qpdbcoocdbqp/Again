@@ -100,6 +100,9 @@ def steps():
     check(r == {"FINISHED"} and [o["asset"] for o in game.S.spec["objects"]] == ["monitor_c01"], f"New scene: {r}")
     yield 1.5
     shot("1_open")
+    check(not (sp.overlay.show_relationship_lines or sp.show_object_viewport_empty or sp.show_object_viewport_camera
+               or sp.show_object_viewport_light),
+          "the view shows only the game: no parent lines, empties, camera or sun")
 
     with bpy.context.temp_override(window=win, area=area, region=side):
         r = bpy.ops.boom.play("INVOKE_DEFAULT")

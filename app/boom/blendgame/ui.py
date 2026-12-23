@@ -91,7 +91,9 @@ PROPS = {
         name="Search",
         description="Part of an asset name",
         options={"TEXTEDIT_UPDATE"},
-        update=lambda self, _ctx: setattr(self, "boom_lib_page", 0),  # a new search starts on its first page
+        update=lambda self, _ctx: setattr(
+            self, "boom_lib_page", 0
+        ),  # a new search starts on its first page
     ),
     "boom_lib_page": IntProperty(name="Page", default=0, min=0),
 }
@@ -128,13 +130,20 @@ def camera_right(context) -> Vector:
 
 
 def frame_views(screen):
-    """Point every 3D view of `screen` at the scene from the game camera's angle (the default view is a speck)."""
+    """Point every 3D view of `screen` at the scene from the game camera's angle (the default view is a speck), and
+    show only the game: every piece hangs from a body empty under the root, so Blender would draw an empty (a cross)
+    and a dashed parent line for each of them, and the camera and the sun on top."""
     if screen is None or game.S.view is None:
         return
     target, eye = game.S.view
     for area in screen.areas:
         if area.type == "VIEW_3D":
-            rv3d = area.spaces.active.region_3d
+            space = area.spaces.active
+            space.overlay.show_relationship_lines = False
+            space.show_object_viewport_empty = False
+            space.show_object_viewport_camera = False
+            space.show_object_viewport_light = False
+            rv3d = space.region_3d
             rv3d.view_perspective = "PERSP"
             rv3d.view_location = target
             rv3d.view_rotation = (target - eye).to_track_quat("-Z", "Y")
@@ -247,7 +256,9 @@ def _delete(op, context):
 
 def _page(op, context):
     sc = context.scene
-    found = library.query(game.S.root, sc.boom_lib_query, 0, 0)  # just the number of matches
+    found = library.query(
+        game.S.root, sc.boom_lib_query, 0, 0
+    )  # just the number of matches
     last = max(0, -(-found[0] // library.PAGE) - 1) if found else 0
     sc.boom_lib_page = min(last, max(0, sc.boom_lib_page + op.delta))
 
@@ -645,6 +656,7 @@ class BOOM_PT_panel(bpy.types.Panel):
 class BOOM_PT_library(bpy.types.Panel):
     bl_label, bl_idname = "Library", "BOOM_PT_library"
     bl_space_type, bl_region_type, bl_category = "VIEW_3D", "UI", "Boom"
+
     def draw(self, context):
         sc, lay = context.scene, self.layout
         lay.prop(sc, "boom_lib_query", icon="VIEWZOOM")
@@ -654,9 +666,13 @@ class BOOM_PT_library(bpy.types.Panel):
             library.PAGE,
             sc.boom_lib_page * library.PAGE,
         )
-        if found and found[0] and not found[1]:  # past the end (the catalog shrank): show the last page
+        if (
+            found and found[0] and not found[1]
+        ):  # past the end (the catalog shrank): show the last page
             last = -(-found[0] // library.PAGE) - 1
-            found = library.query(game.S.root, sc.boom_lib_query, library.PAGE, last * library.PAGE)
+            found = library.query(
+                game.S.root, sc.boom_lib_query, library.PAGE, last * library.PAGE
+            )
         if found is None:
             lay.label(text="The catalog was never synced.")
         else:
@@ -680,7 +696,9 @@ class BOOM_PT_library(bpy.types.Panel):
         pages = max(1, -(-total // library.PAGE))
         for r in rows:
             ready = r["local"] == library.READY
-            split = lay.split(factor=0.66, align=True)  # the name gets the room: they are long
+            split = lay.split(
+                factor=0.66, align=True
+            )  # the name gets the room: they are long
             split.label(text=r["name"], icon="CHECKMARK" if ready else "BLANK1")
             row = split.row(align=True)
             row.label(text=library.human(r["download_bytes"]))
