@@ -56,6 +56,8 @@ pub struct Cache {
     materials: HashMap<(String, Key), Handle<StandardMaterial>>,
     images: HashMap<(String, usize), Option<Handle<Image>>>,
     use_looks: HashMap<String, bool>,
+    /// The interior material of each piece material, by asset and that material.
+    interiors: HashMap<(String, AssetId<StandardMaterial>), Handle<StandardMaterial>>,
 }
 
 impl Cache {
@@ -65,6 +67,7 @@ impl Cache {
         self.materials.retain(|k, _| k.0 != name);
         self.images.retain(|k, _| k.0 != name);
         self.use_looks.remove(name);
+        self.interiors.retain(|k, _| k.0 != name);
     }
 
     /// How many materials are held.
@@ -115,6 +118,60 @@ impl Cache {
         self.materials.insert((name.to_string(), key), h.clone());
         h
     }
+
+    /// The material of the cap faces of a fragment of `chunk` (see `Geom::inner`): the bared inside of the solid, made
+    /// from the piece's own material by `interior_material`.
+    #[allow(clippy::too_many_arguments, reason = "the piece, its asset and the two Bevy asset stores")]
+    pub fn interior(&mut self, data: &Path, name: &str, asset: &Asset, chunk: &str, part: usize,
+        materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Handle<StandardMaterial> {
+        let outer = self.piece(data, name, asset, chunk, part, materials, images);
+        if let Some(h) = self.interiors.get(&(name.to_string(), outer.id())) {
+            return h.clone();
+        }
+        let use_looks = self.use_looks.get(name).copied().unwrap_or(false);
+        let tint = asset.chunks.get(chunk).and_then(|c| c.look.as_ref()).filter(|_| use_looks)
+            .and_then(|l| l.texture).and_then(|t| asset.textures.get(t)).and_then(texture_mean);
+        let glass = asset.physics.parts.get(part).is_some_and(|p| p.kind == "glass");
+        let m = materials.get(&outer).map(|o| interior_material(o, tint, glass)).unwrap_or_default();
+        let h = materials.add(m);
+        self.interiors.insert((name.to_string(), outer.id()), h.clone());
+        h
+    }
+}
+
+/// The inside of a solid whose surface is drawn with `outer`: its colour (times `tint`, the mean colour of its
+/// texture, if it has one) a little darker, untextured, not glowing and matte, as a fresh break is; glass stays glossy.
+pub fn interior_material(outer: &StandardMaterial, tint: Option<[f32; 3]>, glass: bool) -> StandardMaterial {
+    let c = outer.base_color.to_linear();
+    let [tr, tg, tb] = tint.unwrap_or([1.0; 3]);
+    let k = if glass { 1.0 } else { 0.72 };
+    let metal = outer.metallic >= 0.5;
+    StandardMaterial {
+        base_color: Color::linear_rgba(c.red * tr * k, c.green * tg * k, c.blue * tb * k, c.alpha),
+        base_color_texture: None,
+        emissive: LinearRgba::BLACK,
+        perceptual_roughness: if glass { outer.perceptual_roughness } else if metal { outer.perceptual_roughness.max(0.45) }
+            else { outer.perceptual_roughness.max(0.85) },
+        ..outer.clone()
+    }
+}
+
+/// The mean colour of a texture, linear, from at most about 4096 of its pixels; `None` for an empty or bad one.
+pub fn texture_mean(t: &Texture) -> Option<[f32; 3]> {
+    let n = t.width as usize * t.height as usize;
+    if n == 0 || t.rgba8.len() != 4 * n {
+        return None;
+    }
+    let step = n.div_ceil(4096).max(1);
+    let lin = |v: u8| Color::srgb_u8(v, 0, 0).to_linear().red;
+    let (mut sum, mut k) = ([0f32; 3], 0f32);
+    for px in t.rgba8.chunks_exact(4).step_by(step) {
+        for c in 0..3 {
+            sum[c] += lin(px[c]);
+        }
+        k += 1.0;
+    }
+    Some(sum.map(|v| v / k))
 }
 
 /// A part's material (physics.json): its colour (sRGB), roughness and metallic, or dark glossy glass.
@@ -186,6 +243,27 @@ mod tests {
 
     fn part(kind: &str) -> Part {
         Part { name: "p".into(), kind: kind.into(), friction: 0.4, restitution: 0.1, shell_m: 0.003, color: [0.85, 0.85, 0.82], roughness: 0.01, metallic: 0.0 }
+    }
+
+    #[test]
+    fn interior_is_darker_untextured_matte_and_not_glowing() {
+        let outer = StandardMaterial { base_color: Color::linear_rgb(0.5, 0.4, 0.2), base_color_texture: Some(Handle::default()),
+            emissive: LinearRgba::rgb(1.0, 1.0, 1.0), perceptual_roughness: 0.3, ..default() };
+        let m = interior_material(&outer, Some([1.0, 0.5, 0.5]), false);
+        let c = m.base_color.to_linear();
+        assert!((c.red - 0.36).abs() < 1e-6 && (c.green - 0.144).abs() < 1e-6 && (c.blue - 0.072).abs() < 1e-6, "{c:?}");
+        assert!(m.base_color_texture.is_none());
+        assert_eq!((m.emissive, m.perceptual_roughness, m.double_sided), (LinearRgba::BLACK, 0.85, outer.double_sided));
+        let g = interior_material(&part_material(&part("glass")), None, true);
+        assert_eq!((g.base_color, g.perceptual_roughness), (Color::srgb(0.02, 0.024, 0.027).to_linear().into(), 0.04));
+    }
+
+    #[test]
+    fn texture_mean_is_linear() {
+        let t = Texture { width: 2, height: 1, rgba8: vec![255, 0, 0, 255, 255, 255, 0, 255] };
+        let m = texture_mean(&t).unwrap();
+        assert!((m[0] - 1.0).abs() < 1e-6 && (m[1] - 0.5).abs() < 1e-6 && m[2].abs() < 1e-6, "{m:?}");
+        assert!(texture_mean(&Texture { width: 2, height: 2, rgba8: vec![0; 4] }).is_none());
     }
 
     #[test]

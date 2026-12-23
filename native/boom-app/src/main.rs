@@ -907,13 +907,14 @@ fn step(time: Res<Time>, mut game: ResMut<Game>) {
     }
 }
 
-fn geom_mesh(g: &boom_core::geom::Geom) -> Mesh {
+/// The mesh of triangles `tris` of `g` (all its vertices, only those triangles).
+fn geom_mesh(g: &boom_core::geom::Geom, tris: std::ops::Range<usize>) -> Mesh {
     let pos: Vec<[f32; 3]> = g.pos.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
     let nrm: Vec<[f32; 3]> = g.nrm.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
-        .with_inserted_indices(Indices::U32(g.idx.clone()));
+        .with_inserted_indices(Indices::U32(g.idx[3 * tris.start..3 * tris.end].to_vec()));
     if g.has_uv() && g.uv.len() == 2 * g.vertex_count() {
         let uv: Vec<[f32; 2]> = g.uv.chunks_exact(2).map(|t| [t[0], t[1]]).collect();
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
@@ -940,10 +941,20 @@ fn rebuild(mut commands: Commands, mut game: ResMut<Game>, old: Query<Entity, Wi
             let asset = &g.sim.objects[pc.object].1;
             // original chunks share one mesh per asset; fragments get their own
             let key = if pc.id.contains('.') { pc.id.clone() } else { format!("{asset}/{}", pc.chunk) };
-            let mesh = g.meshes.entry(key).or_insert_with(|| meshes.add(geom_mesh(&pc.geom))).clone();
-            // the chunk's look (fragments too: they keep its UVs), else the part's material
-            let mat = g.materials.piece(&g.data, asset, &g.assets[asset], &pc.chunk, pc.part, &mut materials, &mut images);
-            children.push(commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat))).id());
+            // a fragment of a closed chunk ends in its cap faces, drawn with the chunk's interior material
+            let tris = pc.geom.idx.len() / 3;
+            let outer = pc.geom.inner.iter().position(|&b| b).unwrap_or(tris);
+            if outer > 0 {
+                let mesh = g.meshes.entry(key.clone()).or_insert_with(|| meshes.add(geom_mesh(&pc.geom, 0..outer))).clone();
+                // the chunk's look (fragments too: they keep its UVs), else the part's material
+                let mat = g.materials.piece(&g.data, asset, &g.assets[asset], &pc.chunk, pc.part, &mut materials, &mut images);
+                children.push(commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat))).id());
+            }
+            if outer < tris {
+                let mesh = g.meshes.entry(format!("{key}#inner")).or_insert_with(|| meshes.add(geom_mesh(&pc.geom, outer..tris))).clone();
+                let mat = g.materials.interior(&g.data, asset, &g.assets[asset], &pc.chunk, pc.part, &mut materials, &mut images);
+                children.push(commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat))).id());
+            }
         }
         commands.spawn((BodyVis(k), Transform::default(), Visibility::default())).add_children(&children);
     }
