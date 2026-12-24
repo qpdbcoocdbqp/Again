@@ -25,7 +25,6 @@ pub struct Pending {
 enum Work {
     /// Rebuild the scene; `undo` puts the scene back if that fails.
     Rebuild(Box<dyn FnOnce(&mut Game) + Send + Sync>, bool),
-    Open(std::path::PathBuf),
 }
 
 /// The scene's objects and charges before a change (Undo in the Move tool).
@@ -164,11 +163,6 @@ impl Game {
         }
     }
 
-    /// Queue loading another scene file.
-    pub fn request_open(&mut self, path: std::path::PathBuf) {
-        self.pending = Some(Pending { label: "Loading the scene...", shown: false, work: Work::Open(path) });
-    }
-
     /// Whether queued work has been on screen for a frame (so it may run now).
     pub fn pending_ready(&mut self) -> bool {
         match &mut self.pending {
@@ -181,12 +175,10 @@ impl Game {
     /// Run the queued work now.
     pub fn flush(&mut self) {
         let Some(p) = self.pending.take() else { return };
-        match p.work {
-            Work::Open(path) => *self = Game::open(self.data.clone(), path),
-            Work::Rebuild(undo, pushed) => match self.rebuild_scene() {
-                Ok(()) => self.note.clear(),
-                Err(e) => { undo(self); if pushed { self.history.pop(); } self.note = e; }
-            },
+        let Work::Rebuild(undo, pushed) = p.work;
+        match self.rebuild_scene() {
+            Ok(()) => self.note.clear(),
+            Err(e) => { undo(self); if pushed { self.history.pop(); } self.note = e; }
         }
     }
 

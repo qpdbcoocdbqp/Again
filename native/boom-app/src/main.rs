@@ -181,10 +181,6 @@ struct Orbit {
     dist: f32,
 }
 
-fn scene_file(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../boom-core/scenes").join(name)
-}
-
 fn load_scene(path: &Path) -> Scene {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
@@ -1349,7 +1345,7 @@ fn perf(time: Res<Time<Real>>, mut game: ResMut<Game>, mut p: Local<Perf>, mut e
     }
     if t >= 25.0 && p.live.is_none() {
         info!("perf idle: {:.1} fps", p.idle_frames as f64 / 20.0);
-        // a rebuild that has to settle, straight out of idle: take the first object away (on stack4 the pile drops)
+        // a rebuild that has to settle, straight out of idle: take the first object away
         game.selected = Some(game.scene.objects[0].id.clone());
         game.remove_selected();
         game.flush();
@@ -1382,14 +1378,13 @@ fn shots(mut commands: Commands, mut s: ResMut<Shots>, mut game: ResMut<Game>, d
     s.frame += 1;
     let since = s.frame - s.at;
     if game.scene.objects.is_empty() {
-        // the start is an empty room: take its picture, then continue with a scene
+        // the start is an empty room: take its picture and stop (the rest needs a scene: give one)
         if s.frame == 30 {
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(s.dir.join("empty.png")));
         }
         if s.frame == 40 {
-            game.request_open(scene_file("apart4.json"));
-            game.flush();
-            s.frame = 0;
+            info!("self-test: empty room only; give a scene to test the rest");
+            exit.write(AppExit::Success);
         }
         return;
     }
@@ -1428,10 +1423,8 @@ fn shots(mut commands: Commands, mut s: ResMut<Shots>, mut game: ResMut<Game>, d
         1 if since >= 20 => shot("live"),
         2 if game.mode == Mode::Done || since >= 3000 => { shot("done"); game.act(Action::Replay); }
         3 if since >= 25 => { shot("replay"); game.act(Action::Replay); }
-        4 if since >= 10 => { shot("paused"); game.request_open(scene_file("stack4.json")); game.flush(); }
-        5 if since >= 60 => shot("scene"),
-        6 if since >= 10 => { game.request_open(scene_file("apart4.json")); game.flush(); }
-        7 if since >= 60 => {
+        4 if since >= 10 => shot("paused"),
+        5 if since >= 60 => {
             // Move tool through its actions: slide, flip, reset, add a downloaded asset, remove it again
             let n = game.scene.objects.len();
             game.act(Action::Tool(Tool::Move));
@@ -1462,46 +1455,46 @@ fn shots(mut commands: Commands, mut s: ResMut<Shots>, mut game: ResMut<Game>, d
                 game.flush();
             }
         }
-        8 if since >= 30 => shot("move"),
-        9 if since >= 5 => {
+        6 if since >= 30 => shot("move"),
+        7 if since >= 5 => {
             // hang the first object from the ceiling, then on a wall (pictures in the next two stages)
             game.selected = Some(game.scene.objects[0].id.clone());
             game.mount_selected(Some(Mount::Ceiling));
             game.flush();
             info!("selftest ceiling: pos {:?}, mount {:?}", game.scene.objects[0].pose.pos, game.scene.objects[0].pose.mount);
         }
-        10 if since >= 30 => shot("mount_ceiling"),
-        11 if since >= 5 => {
+        8 if since >= 30 => shot("mount_ceiling"),
+        9 if since >= 5 => {
             game.mount_selected(Some(Mount::Wall));
             game.flush();
             info!("selftest wall: pos {:?}, mount {:?}", game.scene.objects[0].pose.pos, game.scene.objects[0].pose.mount);
         }
-        12 if since >= 30 => shot("mount_wall"),
-        13 if since >= 5 => {
+        10 if since >= 30 => shot("mount_wall"),
+        11 if since >= 5 => {
             game.mount_selected(None);
             game.flush();
             info!("selftest floor again: pos {:?}, mount {:?}", game.scene.objects[0].pose.pos, game.scene.objects[0].pose.mount);
         }
-        14 if since >= 5 => {
+        12 if since >= 5 => {
             game.act(Action::InnerColliders);
             info!("selftest inner colliders off: {} skipped, note {:?}", game.sim.covered_colliders(), game.note);
         }
-        15 if since >= 30 => shot("inner_off"),
-        16 if since >= 10 => {
+        13 if since >= 30 => shot("inner_off"),
+        14 if since >= 10 => {
             // BOOM_SELFTEST_DOWNLOAD=<catalog name>: download it through the library window, then delete it again
             match std::env::var("BOOM_SELFTEST_DOWNLOAD") {
                 Ok(name) => lib.selftest_start(&name),
                 Err(_) => { exit.write(AppExit::Success); s.stage = 99; return; }
             }
         }
-        17 if !lib.busy() || since >= 3000 => shot("library"),
-        18 if since >= 5 => {
+        15 if !lib.busy() || since >= 3000 => shot("library"),
+        16 if since >= 5 => {
             if let Ok(name) = std::env::var("BOOM_SELFTEST_DOWNLOAD") {
                 lib.selftest_finish(&name);
             }
         }
-        19 if since >= 20 => { shot("library_after"); }
-        20 if since >= 10 => { exit.write(AppExit::Success); }
+        17 if since >= 20 => { shot("library_after"); }
+        18 if since >= 10 => { exit.write(AppExit::Success); }
         _ => return,
     }
     s.stage += 1;
@@ -1510,7 +1503,7 @@ fn shots(mut commands: Commands, mut s: ResMut<Shots>, mut game: ResMut<Game>, d
 
 /// Self-test BOOM_DRIVE=<dir>: the real mouse path of the Move tool. Moves the (synthetic) cursor onto the first object,
 /// presses the left button, drags 150 px, takes a screenshot of the preview, releases, and logs where the object went
-/// and whether the camera stayed put. Run with a scene with several objects, e.g. `-- boom-core/scenes/apart4.json`.
+/// and whether the camera stayed put. Run with a scene with several objects.
 #[allow(clippy::too_many_arguments, reason = "a Bevy system: each argument is one resource or query it needs")]
 fn drive(mut commands: Commands, mut game: ResMut<Game>, mut buttons: ResMut<ButtonInput<MouseButton>>, mut keys: ResMut<ButtonInput<KeyCode>>, mut windows: Query<&mut Window, With<PrimaryWindow>>,
     cam: Query<(&Camera, &GlobalTransform), With<Camera3d>>, orbit: Res<Orbit>, mut frame: Local<u32>, mut saved: Local<Option<([f32; 3], f32)>>,
