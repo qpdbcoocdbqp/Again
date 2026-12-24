@@ -94,6 +94,54 @@ pub struct Room {
     pub size_m: [f32; 2],
     pub height_m: f32,
 }
+/// What the air is doing besides the wind: drawn (and heard) only, it does not touch the physics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sky {
+    #[default]
+    Clear,
+    Rain,
+    Snow,
+    /// Heavy rain with lightning.
+    Storm,
+    Hail,
+    Fog,
+    /// Dust and sand carried by the wind.
+    Sand,
+    /// Heat haze: warm light, shimmering air.
+    Heat,
+}
+
+impl Sky {
+    pub const ALL: [Sky; 8] = [Sky::Clear, Sky::Rain, Sky::Snow, Sky::Storm, Sky::Hail, Sky::Fog, Sky::Sand, Sky::Heat];
+}
+
+/// The scene's weather. The wind blows along the floor towards `wind_dir_deg` (0 = +x, 90 = +z) at `wind_mps`, with
+/// gusts; during the explosion it drags every moving body (see `Sim::blow`), so light debris drifts and heavy things
+/// barely notice. Before the detonation it does nothing: the scene stands as it was set up.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize, Serialize)]
+pub struct Weather {
+    #[serde(default)]
+    pub sky: Sky,
+    #[serde(default)]
+    pub wind_mps: f32,
+    #[serde(default)]
+    pub wind_dir_deg: f32,
+}
+
+impl Weather {
+    /// The wind velocity (m/s) `t` seconds into the explosion: the mean wind with slow gusts of up to +-35 %.
+    pub fn wind_at(&self, t: f32) -> [f32; 3] {
+        if self.wind_mps <= 0.0 {
+            return [0.0; 3];
+        }
+        let gust = 1.0 + 0.25 * (t * 1.3).sin() + 0.1 * (t * 3.7 + 1.0).sin();
+        let a = self.wind_dir_deg.to_radians();
+        let s = self.wind_mps * gust;
+        [s * a.cos(), 0.0, s * a.sin()]
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Scene {
     pub seed: u32,
@@ -106,6 +154,8 @@ pub struct Scene {
     /// results.
     #[serde(default)]
     pub skip_covered: bool,
+    #[serde(default)]
+    pub weather: Weather,
 }
 
 // ---------------------------------------------------------------- bookkeeping
@@ -210,6 +260,8 @@ pub struct Sim {
     /// After detonation: the pose (x, y, z, qx, qy, qz, qw) of every body in `order`, one entry per step.
     pub frames: Vec<Vec<[f32; 7]>>,
     seed: u32,
+    /// The weather; its wind acts during the explosion.
+    pub weather: Weather,
 }
 
 impl Sim {
@@ -246,6 +298,7 @@ impl Sim {
             settle_steps: 0,
             frames: vec![],
             seed: scene.seed,
+            weather: scene.weather,
         };
         let room = scene.room.clone().unwrap_or(Room { size_m: [12.0, 12.0], height_m: 4.0 });
         sim.build_room(&room);
@@ -508,6 +561,9 @@ impl Sim {
     }
 
     pub fn tick(&mut self) {
+        if self.phase == Phase::Live {
+            self.blow();
+        }
         self.filter.steps = self.steps;
         self.world.step_with_events(&self.filter, &());
         self.steps += 1;
@@ -528,6 +584,36 @@ impl Sim {
             if self.live_frames > MAX_LIVE_STEPS || self.quiet >= QUIET_STEPS {
                 self.phase = Phase::Done;
             }
+        }
+    }
+
+    /// The wind's drag on every awake dynamic body: F = 1/2 rho Cd A |w - v| (w - v), with A a quarter of the body's
+    /// outer surface (the mean silhouette of a convex body). Sleeping bodies are left asleep: the wind alone does not
+    /// wake what lies still, so a scene settles as before. Set as the body's user force, which lasts until reset.
+    fn blow(&mut self) {
+        const RHO_CD: f32 = 0.5 * 1.2 * 1.0; // 1/2 * air density (kg/m3) * drag coefficient
+        let w = v(self.weather.wind_at(self.live_frames as f32 * DT));
+        let calm = w.length_squared() == 0.0;
+        for wi in 0..self.bodies.len() {
+            let wr = &self.bodies[wi];
+            if !wr.alive || wr.mounted {
+                continue;
+            }
+            let area: f32 = wr.pieces.iter().map(|h| self.pieces[h].m.area).sum::<f32>() * 0.25;
+            let b = &mut self.world.bodies[wr.rb];
+            if !b.is_dynamic() {
+                continue;
+            }
+            b.reset_forces(false);
+            if calm || b.is_sleeping() {
+                continue;
+            }
+            let rel = w - b.linvel();
+            let f = rel * (RHO_CD * area * rel.length());
+            // never more than would bring the body to the wind's speed within one step (stable for tiny chips)
+            let cap = b.mass() * rel.length() / DT;
+            let f = if f.length() > cap { f * (cap / f.length()) } else { f };
+            b.add_force(f, false);
         }
     }
 
@@ -885,6 +971,7 @@ impl Sim {
             settle_steps: self.settle_steps,
             frames: vec![],
             seed: self.seed,
+            weather: self.weather,
         }
     }
 

@@ -31,6 +31,7 @@ mod look;
 mod materials;
 mod movetool;
 mod sound;
+mod weather;
 use bevy::render::settings::{PowerPreference, RenderCreation, WgpuSettings};
 use bevy::render::RenderPlugin;
 use bevy::winit::{UpdateMode, WinitSettings};
@@ -90,6 +91,9 @@ enum Action {
     Yield(i32), // steps of YIELD_STEP
     Undo,
     Clear,
+    Sky,     // the next sky (clear, rain, snow, storm, hail, fog, sand, heat)
+    Wind,    // the next wind strength
+    WindDir, // turn the wind 45 degrees
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,7 +193,7 @@ fn load_scene(path: &Path) -> Scene {
 impl Game {
     /// The start: an empty room.
     fn empty(data: PathBuf) -> Game {
-        Game::build(data, PathBuf::new(), Scene { seed: 42, charges: vec![], objects: vec![], room: None, skip_covered: false })
+        Game::build(data, PathBuf::new(), Scene { seed: 42, charges: vec![], objects: vec![], room: None, skip_covered: false, weather: Default::default() })
     }
 
     fn open(data: PathBuf, scene_path: PathBuf) -> Game {
@@ -317,6 +321,7 @@ impl Game {
 
     fn detonate(&mut self, seed: u32) {
         self.sim = self.settled.snapshot();
+        self.sim.weather = self.scene.weather; // its wind blows during the explosion
         if seed != self.sim.seed() {
             self.sim.reseed(seed);
         }
@@ -359,6 +364,7 @@ impl Game {
             Action::Turn | Action::ResetPose => self.mode == Mode::Aim && self.selection().is_some(),
             Action::Remove => self.mode == Mode::Aim && self.selected.is_some(),
             Action::Mount(_) => self.mode == Mode::Aim && self.selection().is_some(),
+            Action::Sky | Action::Wind | Action::WindDir => self.mode != Mode::Live,
         }
     }
 
@@ -408,6 +414,9 @@ impl Game {
             Action::Undo if self.tool == Tool::Move => self.undo_move(),
             Action::Undo => { let n = self.charges.len(); self.remove(n - 1) }
             Action::Clear => { self.charges.clear(); self.hot = None; self.dirty = true; }
+            Action::Sky => self.scene.weather.sky = weather::next_sky(self.scene.weather.sky),
+            Action::Wind => self.scene.weather.wind_mps = weather::next_wind(self.scene.weather.wind_mps),
+            Action::WindDir => self.scene.weather.wind_dir_deg = (self.scene.weather.wind_dir_deg + 45.0).rem_euclid(360.0),
         }
     }
 
@@ -488,11 +497,12 @@ fn main() {
         .insert_resource(library)
         .add_plugins(import::ImportPlugin) // after the Game resource: drop a .glb on the window, Library > Import glb...
         .add_plugins(sound::SoundPlugin)
+        .add_plugins(weather::WeatherPlugin)
         .add_systems(Startup, setup)
         .add_systems(PreUpdate, drive.after(bevy::input::InputSystems).run_if(|| std::env::var_os("BOOM_DRIVE").is_some()))
         .add_systems(Update, (
             (run_pending, libui::typing, libui::wheel_and_outside, keys, panel_buttons, libui::actions, libui::watch_jobs, step, rebuild, sync_bodies, movetool::move_tool, orbit, pointer).chain(),
-            (chip_hover, yield_bar, panel_style, tool_rows, replay_bar, hud, look::room, look::fit_shadows, fx::shake_camera, fx::update, draw_markers, dots, panel_layout, busy_overlay, cursor_icon).chain(),
+            (chip_hover, yield_bar, panel_style, tool_rows, replay_bar, hud, look::room, look::fit_shadows, fx::shake_camera, fx::update, draw_markers, dots, panel_layout, busy_overlay, cursor_icon, weather_labels).chain(),
             (chips, libui::view, libui::style, libui::button_label).chain(),
         ).chain())
         .run();
@@ -549,6 +559,10 @@ struct ReplayTime;
 #[derive(Component)]
 struct YieldLabel;
 
+/// The text of the sky (false) or the wind (true) button.
+#[derive(Component)]
+struct WeatherLabel(bool);
+
 #[derive(Component)]
 struct YieldBar; // click or drag to set the yield
 
@@ -596,6 +610,29 @@ fn button(a: Action, label: &str, min_width: f32) -> impl Bundle {
         BackgroundColor(BUTTON_BG),
         children![(Text::new(label), TextFont { font_size: FontSize::Px(15.0), ..default() }, TextColor(TEXT_ON))],
     )
+}
+
+/// A button whose text carries `marker`, for a system that keeps the text up to date.
+fn labelled_button(a: Action, min_width: f32, marker: impl Component) -> impl Bundle {
+    (
+        Button,
+        UiAction(a),
+        Node { min_width: px(min_width), height: px(34), padding: UiRect::horizontal(px(12)), flex_shrink: 0.0, justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center, border_radius: BorderRadius::all(px(6)), ..default() },
+        BackgroundColor(BUTTON_BG),
+        children![(Text::new(""), TextFont { font_size: FontSize::Px(15.0), ..default() }, TextColor(TEXT_ON), marker)],
+    )
+}
+
+/// The sky and wind buttons say what is in force.
+fn weather_labels(game: Res<Game>, mut q: Query<(&mut Text, &WeatherLabel)>) {
+    let w = &game.scene.weather;
+    for (mut t, l) in &mut q {
+        let s = if l.0 { format!("{} [G]", weather::wind_label(w)) } else { format!("Sky: {} [W]", weather::sky_label(w.sky)) };
+        if t.0 != s {
+            t.0 = s;
+        }
+    }
 }
 
 fn small_text(width: Val) -> impl Bundle {
@@ -711,6 +748,14 @@ fn spawn_panel(commands: &mut Commands) {
                     button(Action::Clear, "Clear [Del]", 90.0),
                     gap(),
                     (ChargeList, Node { flex_grow: 1.0, min_width: px(260), flex_wrap: FlexWrap::Wrap, align_items: AlignItems::Center, column_gap: px(6), row_gap: px(4), ..default() }),
+                ]
+            ),
+            (
+                row(),
+                children![
+                    labelled_button(Action::Sky, 150.0, WeatherLabel(false)),
+                    labelled_button(Action::Wind, 230.0, WeatherLabel(true)),
+                    button(Action::WindDir, "Turn wind [H]", 110.0),
                 ]
             ),
         ],
@@ -855,7 +900,7 @@ fn keys(input: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game>, mut lib: ResMu
         acts.push(if game.tool == Tool::Move { Action::Remove } else { Action::Clear });
     }
     for (k, a) in [(KeyCode::KeyR, Action::Again), (KeyCode::KeyN, Action::NewSeed), (KeyCode::Backspace, Action::Aim),
-        (KeyCode::KeyK, Action::InnerColliders)]
+        (KeyCode::KeyK, Action::InnerColliders), (KeyCode::KeyW, Action::Sky), (KeyCode::KeyG, Action::Wind), (KeyCode::KeyH, Action::WindDir)]
     {
         if input.just_pressed(k) {
             acts.push(a);
@@ -1284,6 +1329,7 @@ fn hud(game: Res<Game>, adapter: Option<Res<RenderAdapterInfo>>, diag: Res<Diagn
              Charge tool: click an object to place a charge, click a charge (or its list entry) to remove it, right click too.\n\
              I surface / inside    T blast / shaped    [ ] yield (Shift: bigger steps)    Ctrl+Z undo    Del clear\n\
              Move tool: drag an object, Shift+drag turns / tips it, Esc or click the floor deselects, Ctrl+Z undoes a move.\n\
+             Weather: W sky (clear, rain, snow, storm, hail, fog, sandstorm, heat haze)    G wind strength    H turn the wind\n\
              Camera: left drag orbit, right drag pan, wheel zoom.\n\n\
              {gpu}   {fps:.0} fps   {} bodies   physics {:.2} ms/step   settled in {} steps{limit}",
             game.sim.alive_bodies(), game.step_ms, game.settled.settle_steps

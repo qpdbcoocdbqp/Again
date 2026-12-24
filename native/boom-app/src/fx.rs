@@ -520,10 +520,14 @@ pub fn update(game: Res<Game>, cam: Query<&Transform, With<Camera3d>>, pal: Res<
         }
     }
     for (s, mut tr, mut vis, mut mat) in &mut smokes {
-        let st = blast(s.0).and_then(|(b, t)| smoke(b, seed, s.0, s.1, t));
-        show_as(&mut vis, &mut mat, st.as_ref().map(|st| pal.get(st.look)));
-        if let Some(st) = st {
-            *tr = Transform::from_translation(st.pos).with_rotation(face * Quat::from_rotation_z(st.roll)).with_scale(Vec3::splat(st.size));
+        let st = blast(s.0).and_then(|(b, t)| smoke(b, seed, s.0, s.1, t).map(|st| (st, t)));
+        show_as(&mut vis, &mut mat, st.as_ref().map(|(st, _)| pal.get(st.look)));
+        if let Some((st, t)) = st {
+            // the weather's wind carries the smoke off (the mean wind; the puffs slow it at first, as they spread)
+            let w = &game.sim.weather;
+            let a = w.wind_dir_deg.to_radians();
+            let drift = Vec3::new(a.cos(), 0.0, a.sin()) * w.wind_mps * 0.6 * t * t / (t + 0.8);
+            *tr = Transform::from_translation(st.pos + drift).with_rotation(face * Quat::from_rotation_z(st.roll)).with_scale(Vec3::splat(st.size));
         }
     }
     for (s, mut tr, mut vis, mut mat) in &mut scorches {

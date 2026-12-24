@@ -111,7 +111,7 @@ fn detonation_timings_on_real_assets() {
         let mut assets = HashMap::new();
         assets.insert(name.to_string(), a);
         let scene = Scene { seed: 7, charges: vec![], objects: vec![Object { id: "o".into(), asset: name.into(),
-            pose: Pose3 { pos: [0.0, 0.0, 0.0], mount: None, yaw: 0.0, rot: None } }], room: None, skip_covered: false };
+            pose: Pose3 { pos: [0.0, 0.0, 0.0], mount: None, yaw: 0.0, rot: None } }], room: None, skip_covered: false, weather: Default::default() };
         let settled = Sim::new(&scene, &assets);
         let ch = settled.charge_at("o", &chunk, "blast", 1.0);
         let mut runs = vec![];
