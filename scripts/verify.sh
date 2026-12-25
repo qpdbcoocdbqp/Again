@@ -9,6 +9,15 @@ if [ -x "$VENV/Scripts/python.exe" ]; then BIN="$VENV/Scripts"; else BIN="$VENV/
 
 step() { printf '\n== %s\n' "$*"; }
 
+# no source file over MAX_LINES (split it instead); the third-party code copied verbatim into flito_lite is exempt
+# (the same folders ruff skips, see pyproject.toml)
+MAX_LINES=1200
+step "file length (tracked .rs / .py at most $MAX_LINES lines)"
+long=$(git ls-files -z -- '*.rs' '*.py' ':!flito_lite/models' ':!flito_lite/plibs' ':!flito_lite/trellis' \
+    ':!flito_lite/dinov2' ':!flito_lite/eval_scripts' | xargs -0 wc -l | awk -v max="$MAX_LINES" '$2 != "total" && $1 > max')
+if [ -n "$long" ]; then printf 'over %s lines:\n%s\n' "$MAX_LINES" "$long"; exit 1; fi
+echo "ok"
+
 step "BOOM_REQUIRE_DATA=1 cargo test --release (native/)"
 # tests that need data/ fail instead of skipping (set BOOM_DATA when it lives elsewhere, e.g. in a worktree)
 (cd native && BOOM_REQUIRE_DATA=1 cargo test --release)
