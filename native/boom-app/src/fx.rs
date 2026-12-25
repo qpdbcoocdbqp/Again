@@ -1,4 +1,5 @@
-//! Explosion effects: a flash light, a fireball, sparks, smoke, a scorch mark and camera shake for every blast.
+//! Explosion effects: a flash light, a fireball, sparks, smoke, a scorch mark and camera shake for every blast, plus
+//! (ported from the web version's fx.js) a shockwave bubble, glowing embers and, near the floor, a ring of dust.
 //!
 //! Everything here is a pure function of the explosion's time (the replay time, or the time of the last recorded step
 //! while the run is computed) and of the blast (its index, where it is, its yield and kind) and the run's seed, so Again,
@@ -299,6 +300,196 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// A random direction, from two random numbers.
+fn sphere(a: f32, b: f32) -> Vec3 {
+    cone(Vec3::Y, -1.0, a, b)
+}
+
+/// Where a particle is `age` s after it left `p0` at `v0`, slowed by drag `c` (1/s) under acceleration `a`.
+fn flight(p0: Vec3, v0: Vec3, a: Vec3, c: f32, age: f32) -> Vec3 {
+    let e = (1.0 - (-c * age).exp()) / c;
+    p0 + (v0 - a / c) * e + a / c * age
+}
+
+const EMBERS: usize = 16;
+const DUST: usize = 24;
+const WAVE_STEPS: usize = 16;
+const DUST_STEPS: usize = 24;
+const EMBER_STEPS: usize = 12;
+
+/// The shockwave of blast `b` at time `t`: radius and brightness (0..1) of an expanding bubble, quick and faint.
+pub fn wave(b: &Blast, t: f32) -> Option<(f32, f32)> {
+    let (s, sq) = (b.scale(), b.scale().sqrt());
+    let (life, rmax, amax) = if b.shaped { (0.04 + 0.12 * sq, 0.7 * s, 0.1) } else { (0.05 + 0.2 * sq, 1.5 * s, 0.14) };
+    if !(0.0..life).contains(&t) {
+        return None;
+    }
+    let u = t / life;
+    Some((rmax * (1.0 - (-t / (life * 0.3)).exp()), amax * (1.0 - u) * (1.0 - u) / 0.14))
+}
+
+/// How many dust puffs blast `b` kicks up (none when it goes off well above the floor), at most DUST.
+fn dust_count(b: &Blast) -> usize {
+    let hmax = 0.25 + 0.6 * b.scale();
+    if b.p.y >= hmax {
+        return 0;
+    }
+    let f = 1.0 - b.p.y.max(0.0) / hmax;
+    (if b.shaped { 8.0 } else { (12.0 + 10.0 * b.yld) * f + 4.0 }).round().clamp(1.0, DUST as f32) as usize
+}
+
+/// Dust puff `k` of blast `b` at time `t`: a ring rolling out along the floor. Position, size, roll and opacity (0..1).
+pub fn dust(b: &Blast, seed: u32, slot: usize, k: usize, t: f32) -> Option<(Vec3, f32, f32, f32)> {
+    let n = dust_count(b);
+    if k >= n {
+        return None;
+    }
+    let rn = |ch: u32| rnd(seed, slot, k, 400 + ch);
+    let (s, hmax) = (b.scale(), 0.25 + 0.6 * b.scale());
+    let f = 1.0 - b.p.y.max(0.0) / hmax;
+    let (t0, life) = (0.02 + 0.06 * rn(0), 1.6 + 1.2 * rn(1));
+    let age = t - t0;
+    if !(0.0..life).contains(&age) {
+        return None;
+    }
+    let ang = TAU * (k as f32 + rn(2) * 0.6) / n as f32;
+    let (cx, cz) = (ang.cos(), ang.sin());
+    let sp = (2.0 + 2.5 * rn(3)) * s * (0.4 + 0.6 * f);
+    let p0 = Vec3::new(b.p.x + cx * 0.1 * s, 0.03 + 0.07 * rn(4), b.p.z + cz * 0.1 * s);
+    let v0 = Vec3::new(cx * sp, (0.05 + 0.15 * rn(5)) * sp, cz * sp);
+    let pos = flight(p0, v0, Vec3::new(0.0, 0.12, 0.0), 2.6, age);
+    let (s0, s1) = (0.1 * s, (0.45 + 0.3 * rn(6)) * s);
+    let size = s1 + (s0 - s1) * (-1.6 * age).exp();
+    let u = age / life;
+    let alpha = (0.3 + 0.3 * f) * smooth(0.0, 0.08, age) * (1.0 - u).powf(1.8) / 0.6;
+    Some((pos.with_y(pos.y.max(size * 0.3)), size, TAU * rn(7) + age * (rn(8) - 0.5) * 0.8, alpha))
+}
+
+/// Ember `k` of blast `b` at time `t`: a glowing fleck thrown up that falls slowly and flickers. Position and
+/// brightness (0..1); none for a shaped charge, after its life or on the floor.
+pub fn ember(b: &Blast, seed: u32, slot: usize, k: usize, t: f32) -> Option<(Vec3, f32, f32)> {
+    if b.shaped || k >= ((8.0 + 8.0 * b.yld).round() as usize).min(EMBERS) {
+        return None;
+    }
+    let rn = |ch: u32| rnd(seed, slot, k, 500 + ch);
+    let s = b.scale();
+    let (t0, life) = (0.02 + 0.1 * rn(0), 1.2 + 1.2 * rn(1));
+    let age = t - t0;
+    if !(0.0..life).contains(&age) {
+        return None;
+    }
+    let p0 = b.p + sphere(rn(2), rn(3)) * 0.05 * s;
+    let v0 = Vec3::new(0.0, 1.5, 0.0) + sphere(rn(4), rn(5)) * (1.5 + 2.5 * rn(6)) * s;
+    let pos = flight(p0, v0, Vec3::new(0.0, -2.5, 0.0), 1.6, age);
+    if pos.y < 0.003 {
+        return None;
+    }
+    let flicker = 0.55 + 0.45 * (age * 27.0 + TAU * rn(7)).sin();
+    Some((pos, 0.014 + 0.008 * rn(8), flicker * 0.9 * (1.0 - age / life).powf(0.8)))
+}
+
+#[derive(Component)]
+pub struct Wave(usize);
+
+#[derive(Component)]
+pub struct Dust(usize, usize);
+
+#[derive(Component)]
+pub struct Ember(usize, usize);
+
+/// Materials of the shockwave, dust and embers, by brightness / opacity step.
+#[derive(Resource)]
+pub struct ExtraPalette {
+    wave: Vec<Handle<StandardMaterial>>,
+    dust: Vec<Handle<StandardMaterial>>,
+    ember: Vec<Handle<StandardMaterial>>,
+}
+
+/// Spawn the shockwave, dust and ember pools (all hidden), per blast slot.
+pub fn spawn_extras(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) {
+    let quad = meshes.add(Rectangle::new(1.0, 1.0));
+    let ball = meshes.add(Sphere::new(1.0).mesh().uv(40, 20));
+    let smoke_tex = images.add(puff_image(128, 0.8, 23));
+    let glow_tex = images.add(glow_image(64));
+    let mat = |tex: Option<&Handle<Image>>, add: bool, c: LinearRgba, materials: &mut Assets<StandardMaterial>| materials.add(StandardMaterial {
+        base_color: Color::LinearRgba(c),
+        base_color_texture: tex.cloned(),
+        unlit: true,
+        alpha_mode: if add { AlphaMode::Add } else { AlphaMode::Multiply },
+        depth_bias: if add { 1000.0 } else { 0.0 },
+        cull_mode: None,
+        fog_enabled: false,
+        ..default()
+    });
+    let level = |i: usize, n: usize| (i as f32 + 1.0) / n as f32;
+    let pal = ExtraPalette {
+        wave: (0..WAVE_STEPS).map(|i| mat(None, true, LinearRgba::rgb(1.0, 0.93, 0.82) * (0.14 * level(i, WAVE_STEPS)), materials)).collect(),
+        // multiply: darkens the scene towards the dust's colour by its opacity
+        dust: (0..DUST_STEPS).map(|i| {
+            let a = 0.6 * level(i, DUST_STEPS);
+            mat(Some(&smoke_tex), false, LinearRgba::new(1.0 - a * (1.0 - 0.42), 1.0 - a * (1.0 - 0.38), 1.0 - a * (1.0 - 0.33), a), materials)
+        }).collect(),
+        ember: (0..EMBER_STEPS).map(|i| mat(Some(&glow_tex), true, LinearRgba::rgb(3.2, 1.15, 0.25) * (6.0 * level(i, EMBER_STEPS)), materials)).collect(),
+    };
+    for slot in 0..MAX_CHARGES {
+        commands.spawn((Wave(slot), Visibility::Hidden, NotShadowCaster, Mesh3d(ball.clone()), MeshMaterial3d(pal.wave[0].clone()), Transform::default()));
+        for k in 0..DUST {
+            commands.spawn((Dust(slot, k), Visibility::Hidden, NotShadowCaster, Mesh3d(quad.clone()), MeshMaterial3d(pal.dust[0].clone()), Transform::default()));
+        }
+        for k in 0..EMBERS {
+            commands.spawn((Ember(slot, k), Visibility::Hidden, NotShadowCaster, Mesh3d(quad.clone()), MeshMaterial3d(pal.ember[0].clone()), Transform::default()));
+        }
+    }
+    commands.insert_resource(pal);
+}
+
+/// The step of `x` in 0..1 among `n` (0 for nothing to show).
+fn level_of(x: f32, n: usize) -> Option<usize> {
+    let i = (x.clamp(0.0, 1.0) * n as f32).round() as usize;
+    (i > 0).then(|| i.min(n) - 1)
+}
+
+/// Move, colour and show the shockwave, dust and embers of every blast at the explosion's time.
+#[allow(clippy::type_complexity, reason = "Bevy queries of the three pools")]
+pub fn update_extras(game: Res<Game>, cam: Query<&Transform, With<Camera3d>>, pal: Res<ExtraPalette>,
+    mut waves: Query<(&Wave, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>), (Without<Camera3d>, Without<Dust>, Without<Ember>)>,
+    mut dusts: Query<(&Dust, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>), (Without<Camera3d>, Without<Ember>)>,
+    mut embers: Query<(&Ember, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>), Without<Camera3d>>,
+    mut was_on: Local<bool>) {
+    let t = time(&game);
+    if t.is_none() && !*was_on {
+        return;
+    }
+    *was_on = t.is_some();
+    let Ok(cam) = cam.single() else { return };
+    let seed = game.sim.seed();
+    let blast = |slot: usize| game.blasts.get(slot).zip(t);
+    for (w, mut tr, mut vis, mut mat) in &mut waves {
+        let st = blast(w.0).and_then(|(b, t)| wave(b, t).map(|x| (b, x)));
+        let lv = st.and_then(|(_, (_, a))| level_of(a, WAVE_STEPS));
+        show_as(&mut vis, &mut mat, lv.map(|i| &pal.wave[i]));
+        if let (Some((b, (r, _))), Some(_)) = (st, lv) {
+            *tr = Transform::from_translation(b.p).with_scale(Vec3::splat(r.max(1e-3)));
+        }
+    }
+    for (d, mut tr, mut vis, mut mat) in &mut dusts {
+        let st = blast(d.0).and_then(|(b, t)| dust(b, seed, d.0, d.1, t));
+        let lv = st.and_then(|(_, _, _, a)| level_of(a, DUST_STEPS));
+        show_as(&mut vis, &mut mat, lv.map(|i| &pal.dust[i]));
+        if let (Some((p, size, roll, _)), Some(_)) = (st, lv) {
+            *tr = Transform::from_translation(p).with_rotation(cam.rotation * Quat::from_rotation_z(roll)).with_scale(Vec3::splat(size));
+        }
+    }
+    for (e, mut tr, mut vis, mut mat) in &mut embers {
+        let st = blast(e.0).and_then(|(b, t)| ember(b, seed, e.0, e.1, t));
+        let lv = st.and_then(|(_, _, a)| level_of(a, EMBER_STEPS));
+        show_as(&mut vis, &mut mat, lv.map(|i| &pal.ember[i]));
+        if let (Some((p, size, _)), Some(_)) = (st, lv) {
+            *tr = Transform::from_translation(p).with_rotation(cam.rotation).with_scale(Vec3::splat(size * 2.5));
+        }
+    }
+}
+
 // ---------- entities ----------
 
 /// A soft round puff (grey tones, alpha), `n` px; `billow`: how much noise breaks its edge.
@@ -574,6 +765,23 @@ mod tests {
         assert!((0..SMOKE).any(|k| smoke(&b, 7, 0, k, 0.5).is_some()));
         assert_eq!(shake(&[b], Vec3::new(0.0, 2.0, 6.0), 1.0), Vec2::ZERO);
         assert!(fire(&b, 7, 0, 0, -0.01).is_none(), "nothing before the detonation");
+    }
+
+    #[test]
+    fn shockwave_dust_and_embers_come_and_go() {
+        let b = blast(false);
+        let (r1, a1) = wave(&b, 0.02).unwrap();
+        let (r2, a2) = wave(&b, 0.1).unwrap();
+        assert!(r2 > r1 && a2 < a1 && wave(&b, 1.0).is_none(), "the bubble grows and fades");
+        // near the floor a ring of dust rolls out; high above it there is none
+        let low = Blast { p: Vec3::new(0.0, 0.05, 0.0), ..b };
+        let n = (0..DUST).filter(|&k| dust(&low, 3, 0, k, 0.5).is_some()).count();
+        assert!(n >= 8, "{n} dust puffs");
+        let far = (0..DUST).filter_map(|k| dust(&low, 3, 0, k, 0.8)).map(|d| d.0.with_y(0.0).length()).fold(0.0, f32::max);
+        assert!(far > 0.3, "the ring rolls out: {far}");
+        assert!((0..DUST).all(|k| dust(&Blast { p: Vec3::new(0.0, 3.0, 0.0), ..b }, 3, 0, k, 0.5).is_none()));
+        assert!((0..EMBERS).any(|k| ember(&b, 3, 0, k, 0.4).is_some()));
+        assert!((0..EMBERS).all(|k| ember(&b, 3, 0, k, 5.0).is_none() && ember(&blast(true), 3, 0, k, 0.4).is_none()));
     }
 
     #[test]

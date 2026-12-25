@@ -40,6 +40,60 @@ const LIFT: f32 = 0.002;
 fn v_fracture(kind: &str) -> f32 {
     match kind { "glass" => 3.0, "plastic" => 8.0, "metal" => 25.0, "fabric" => 30.0, "rubber" => 40.0, _ => 12.0 }
 }
+/// Kilograms per square metre of surface of a glass pane (the monitor's screen: mass / area of its glass chunk).
+const GLASS_AREAL: f32 = 4.0;
+
+/// How far a charge of yield `yld` still breaks a glass pane: the blast's push on a piece (K yld / 2 / (d² + R0²) per
+/// areal density) reaches glass's breaking speed. A shaped charge reaches this far inside its cone (`shaped`).
+/// Drawn while aiming, as the charge's reach.
+pub fn reach(yld: f32, shaped: bool) -> f32 {
+    let boost = if shaped { SHAPED_IN } else { 1.0 };
+    ((K_BLAST * yld * boost * 0.5) / (GLASS_AREAL * v_fracture("glass")) - R0 * R0).max(0.0004).sqrt()
+}
+
+/// The results of an explosion, for the whole scene or one object: how far the mass went and in how many pieces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summary {
+    pub bodies: usize,
+    pub pieces: usize,
+    pub mass: f32,
+    /// Mass-weighted piece count, M² / Σm²: dust does not inflate it.
+    pub effective_pieces: f32,
+    /// Root mean square, mass weighted, of how far each body's centre of mass lies from its object's start (on the floor).
+    pub spread_rms_m: f32,
+    pub max_distance_m: f32,
+    /// round(100 · spread · log2(1 + effective pieces)).
+    pub score: i64,
+}
+
+impl Summary {
+    /// The summary of bodies given as (mass, pieces, distance).
+    pub fn of(rows: &[(f32, usize, f32)]) -> Summary {
+        let m: f32 = rows.iter().map(|r| r.0).sum();
+        let m2: f32 = rows.iter().map(|r| r.0 * r.0).sum();
+        let eff = if m2 > 0.0 { m * m / m2 } else { 0.0 };
+        let rms = if m > 0.0 { (rows.iter().map(|r| r.0 * r.2 * r.2).sum::<f32>() / m).sqrt() } else { 0.0 };
+        Summary {
+            bodies: rows.len(),
+            pieces: rows.iter().map(|r| r.1).sum(),
+            mass: m,
+            effective_pieces: eff,
+            spread_rms_m: rms,
+            max_distance_m: rows.iter().map(|r| r.2).fold(0.0, f32::max),
+            score: (100.0 * rms * (1.0 + eff).log2() + 0.5).floor() as i64,
+        }
+    }
+}
+
+/// `Summary` of the whole scene and of each object (in scene order), with the explosion's peak kinetic energy and length.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stats {
+    pub all: Summary,
+    pub objects: Vec<(String, Summary)>,
+    pub peak_kinetic_j: f32,
+    pub seconds: f32,
+}
+
 fn max_split(kind: &str) -> usize {
     if kind == "glass" { 24 } else { 10 }
 }
@@ -685,6 +739,23 @@ impl Sim {
             }
             b.set_translation(t, true);
             b.set_linvel(lv, true);
+        }
+    }
+
+    /// The results as things lie now (see `Stats`).
+    pub fn stats(&self) -> Stats {
+        let rows: Vec<(usize, (f32, usize, f32))> = self.bodies.iter().filter(|w| w.alive).map(|w| {
+            let c = self.world.bodies[w.rb].center_of_mass();
+            let o = self.objects[w.object].2;
+            let m: f32 = w.pieces.iter().map(|h| self.pieces[h].mass).sum();
+            (w.object, (m, w.pieces.len(), (c.x - o[0]).hypot(c.z - o[2])))
+        }).collect();
+        let of = |oi: Option<usize>| Summary::of(&rows.iter().filter(|r| oi.is_none_or(|i| r.0 == i)).map(|r| r.1).collect::<Vec<_>>());
+        Stats {
+            all: of(None),
+            objects: self.objects.iter().enumerate().map(|(i, (id, _, _))| (id.clone(), of(Some(i)))).collect(),
+            peak_kinetic_j: self.peak_ke,
+            seconds: self.frames.len() as f32 * DT,
         }
     }
 

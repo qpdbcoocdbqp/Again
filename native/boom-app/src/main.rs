@@ -58,6 +58,17 @@ const MAX_YIELD: f32 = 2.0;
 const YIELD_STEP: f32 = 0.05;
 const MARKER_R: f32 = 0.04; // pick radius of a placed charge
 const CLICK_PX: f32 = 5.0; // a press that moves further than this is a drag, not a click
+/// Playback speeds of the explosion and its replay (the Speed button steps through them).
+const SPEEDS: [f32; 4] = [0.25, 0.5, 1.0, 2.0];
+/// A click or hover that misses everything looks this far around (pixels, rings of SNAP_DIRS rays, nearest first), so
+/// a click beside a thin object (the bamboo pole) still lands on it.
+const SNAP_PX: [f32; 3] = [4.0, 8.0, 12.0];
+const SNAP_DIRS: usize = 8;
+
+/// The speed after `s` in SPEEDS (back to the slowest after the fastest).
+fn next_speed(s: f32) -> f32 {
+    SPEEDS.iter().copied().find(|&v| v > s + 1e-3).unwrap_or(SPEEDS[0])
+}
 const HOVER_EVERY: f64 = 0.08; // seconds between hover picks (a pick walks every triangle the ray's boxes touch)
 const PANEL_BG: Color = Color::srgba(0.08, 0.09, 0.11, 0.88);
 const BUTTON_BG: Color = Color::srgb(0.26, 0.28, 0.33);
@@ -94,6 +105,7 @@ enum Action {
     Sky,     // the next sky (clear, rain, snow, storm, hail, fog, sand, heat)
     Wind,    // the next wind strength
     WindDir, // turn the wind 45 degrees
+    Speed,   // the next playback speed (SPEEDS)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +155,8 @@ struct Game {
     kind: Kind,
     yld: f32,
     hover: Option<([f32; 3], bool)>, // where a click would put a charge (world point), inside or not
+    hover_aim: Option<(usize, [f32; 3])>, // the object under the hover point (scene index) and the surface normal (world)
+    speed: f32, // how fast the explosion and its replay run (1 = real time)
     note: String, // last thing the player should know (rejected click)
     dirty: bool, // the player changed the scene (charges, objects): opening another scene needs a confirmation
     pending: Option<movetool::Pending>, // slow work waiting to run
@@ -233,7 +247,7 @@ impl Game {
         let charges = scene.charges.clone();
         let initial = scene.objects.iter().map(|o| (o.id.clone(), o.pose.clone())).collect();
         let selected = (scene.objects.len() == 1).then(|| scene.objects[0].id.clone());
-        let mut game = Game { data, scene_path, scene, tool: Tool::Charge, selected, initial, drag: None, preview: vec![], cam_right: Vec3::X, charges, placement: Placement::Surface, kind: Kind::Blast, yld: 0.5, hover: None,
+        let mut game = Game { data, scene_path, scene, tool: Tool::Charge, selected, initial, drag: None, preview: vec![], cam_right: Vec3::X, charges, placement: Placement::Surface, kind: Kind::Blast, yld: 0.5, hover: None, hover_aim: None, speed: 1.0,
             note: String::new(), dirty: false, pending: None, history: vec![], help: false, panel_h: 92.0, hot: None,
             hover_obj: false, assets, settled, sim, mode: Mode::Aim, acc: 0.0, replay: None, step_ms: 0.0, rebuild: true,
             refocus: true, needs_settle: false, materials: Default::default(), meshes: HashMap::new(), blasts: vec![] };
@@ -333,9 +347,23 @@ impl Game {
         let inside = self.placement == Placement::Inside;
         let hit = if inside { self.sim.pick_inside(o, d) } else { self.sim.pick(o, d) };
         let shell = self.sim.pick(o, d).map(|h| h.dist);
+        self.hover_aim = None;
         if self.marker_hit(o, d, shell).is_none() {
-            self.hover = hit.map(|h| (h.world, inside));
+            self.hover = hit.as_ref().map(|h| (h.world, inside));
+            self.hover_aim = hit.and_then(|h| {
+                let oi = self.scene.objects.iter().position(|ob| ob.id == h.object)?;
+                let r = self.sim.world.bodies[self.sim.bodies[h.body].rb].rotation();
+                let rot = Quat::from_xyzw(r.x, r.y, r.z, r.w); // rapier's glam is not bevy's
+                Some((oi, (rot * Vec3::from_array(h.normal)).to_array()))
+            });
         }
+    }
+
+    /// Whether a click along the ray would do something: hit a charge marker or a surface.
+    fn aims_at_something(&self, o: [f32; 3], d: [f32; 3]) -> bool {
+        let shell = self.sim.pick(o, d).map(|h| h.dist);
+        shell.is_some() || self.marker_hit(o, d, None).is_some()
+            || (self.placement == Placement::Inside && self.sim.pick_inside(o, d).is_some())
     }
 
     fn detonate(&mut self, seed: u32) {
@@ -387,6 +415,7 @@ impl Game {
             Action::Remove => self.mode == Mode::Aim && self.selected.is_some(),
             Action::Mount(_) => self.mode == Mode::Aim && self.selection().is_some(),
             Action::Sky | Action::Wind | Action::WindDir => self.mode != Mode::Live,
+            Action::Speed => true,
         }
     }
 
@@ -439,6 +468,7 @@ impl Game {
             Action::Sky => self.scene.weather.sky = weather::next_sky(self.scene.weather.sky),
             Action::Wind => self.scene.weather.wind_mps = weather::next_wind(self.scene.weather.wind_mps),
             Action::WindDir => self.scene.weather.wind_dir_deg = (self.scene.weather.wind_dir_deg + 45.0).rem_euclid(360.0),
+            Action::Speed => self.speed = next_speed(self.speed),
         }
     }
 
@@ -531,7 +561,7 @@ fn main() {
         .add_systems(PreUpdate, drive.after(bevy::input::InputSystems).run_if(|| std::env::var_os("BOOM_DRIVE").is_some()))
         .add_systems(Update, (
             (run_pending, libui::typing, libui::wheel_and_outside, keys, panel_buttons, libui::actions, libui::watch_jobs, step, rebuild, sync_bodies, movetool::move_tool, orbit, pointer).chain(),
-            (chip_hover, yield_bar, panel_style, tool_rows, replay_bar, hud, look::room, look::fit_shadows, fx::shake_camera, fx::update, draw_markers, dots, panel_layout, busy_overlay, cursor_icon, weather_labels).chain(),
+            (chip_hover, yield_bar, panel_style, tool_rows, replay_bar, hud, look::room, look::fit_shadows, fx::shake_camera, fx::update, fx::update_extras, draw_markers, dots, panel_layout, busy_overlay, cursor_icon, weather_labels, speed_label).chain(),
             (chips, libui::view, libui::style, libui::button_label).chain(),
         ).chain())
         .run();
@@ -558,6 +588,7 @@ fn setup(mut commands: Commands, game: Res<Game>, mut meshes: ResMut<Assets<Mesh
     look::spawn_camera(&mut commands, &mut images);
     look::spawn_lights(&mut commands, look::room_size(&game));
     fx::spawn(&mut commands, &mut meshes, &mut materials, &mut images); // the room itself: look::room
+    fx::spawn_extras(&mut commands, &mut meshes, &mut materials, &mut images);
     commands.spawn((Text::new(""), TextFont { font_size: FontSize::Px(14.0), ..default() }, TextColor(TEXT_ON), Hud,
         BackgroundColor(Color::srgba(0.08, 0.09, 0.11, 0.62)),
         Node { position_type: PositionType::Absolute, top: px(8), left: px(8), padding: UiRect::axes(px(10), px(6)), max_width: percent(94),
@@ -587,6 +618,10 @@ struct ReplayTime;
 
 #[derive(Component)]
 struct YieldLabel;
+
+/// The text of the Speed button.
+#[derive(Component)]
+struct SpeedLabel;
 
 /// The text of the sky (false) or the wind (true) button.
 #[derive(Component)]
@@ -653,6 +688,16 @@ fn labelled_button(a: Action, min_width: f32, marker: impl Component) -> impl Bu
     )
 }
 
+/// The Speed button says the playback speed.
+fn speed_label(game: Res<Game>, mut q: Query<&mut Text, With<SpeedLabel>>) {
+    let s = format!("Speed {}x [S]", game.speed);
+    for mut t in &mut q {
+        if t.0 != s {
+            t.0 = s.clone();
+        }
+    }
+}
+
 /// The sky and wind buttons say what is in force.
 fn weather_labels(game: Res<Game>, mut q: Query<(&mut Text, &WeatherLabel)>) {
     let w = &game.scene.weather;
@@ -700,6 +745,7 @@ fn spawn_panel(commands: &mut Commands) {
                         BackgroundColor(BUTTON_BG),
                         children![(Text::new("Replay"), TextFont { font_size: FontSize::Px(15.0), ..default() }, TextColor(TEXT_ON), ReplayLabel)],
                     ),
+                    labelled_button(Action::Speed, 96.0, SpeedLabel),
                     button(Action::Again, "Again [R]", 80.0),
                     button(Action::NewSeed, "New seed [N]", 100.0),
                     button(Action::Aim, "Reset [Bksp]", 100.0),
@@ -929,7 +975,7 @@ fn keys(input: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game>, mut lib: ResMu
         acts.push(if game.tool == Tool::Move { Action::Remove } else { Action::Clear });
     }
     for (k, a) in [(KeyCode::KeyR, Action::Again), (KeyCode::KeyN, Action::NewSeed), (KeyCode::Backspace, Action::Aim),
-        (KeyCode::KeyK, Action::InnerColliders), (KeyCode::KeyW, Action::Sky), (KeyCode::KeyG, Action::Wind), (KeyCode::KeyH, Action::WindDir)]
+        (KeyCode::KeyK, Action::InnerColliders), (KeyCode::KeyW, Action::Sky), (KeyCode::KeyG, Action::Wind), (KeyCode::KeyH, Action::WindDir), (KeyCode::KeyS, Action::Speed)]
     {
         if input.just_pressed(k) {
             acts.push(a);
@@ -941,7 +987,7 @@ fn keys(input: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game>, mut lib: ResMu
 }
 
 fn step(time: Res<Time>, mut game: ResMut<Game>) {
-    let dt = time.delta_secs_f64().min(0.1);
+    let dt = time.delta_secs_f64().min(0.1) * game.speed as f64;
     match game.mode {
         Mode::Live => {
             game.acc += dt;
@@ -1120,6 +1166,24 @@ fn pointer(lib: Res<libui::Library>, mut game: ResMut<Game>, mut press: ResMut<P
     let cursor = window.cursor_position();
     let over_ui = ui.iter().any(|i| *i != Interaction::None);
     let ray = |c: Vec2| camera.viewport_to_world(cam_t, c).ok().map(|r| (r.origin.to_array(), r.direction.as_vec3().to_array()));
+    // a point that misses everything moves to the nearest point a few pixels away that hits a surface
+    let snap = |game: &Game, c: Vec2| -> Vec2 {
+        if ray(c).is_none_or(|(o, d)| game.aims_at_something(o, d)) {
+            return c;
+        }
+        for r in SNAP_PX {
+            let best = (0..SNAP_DIRS).filter_map(|k| {
+                let a = k as f32 / SNAP_DIRS as f32 * std::f32::consts::TAU;
+                let p = c + Vec2::new(a.cos(), a.sin()) * r;
+                let (o, d) = ray(p)?;
+                game.sim.pick(o, d).map(|h| (h.dist, p))
+            }).min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, p)) = best {
+                return p;
+            }
+        }
+        c
+    };
     for b in [MouseButton::Left, MouseButton::Right] {
         if buttons.just_pressed(b) {
             press.at = cursor.map(|c| (b, c, over_ui));
@@ -1130,6 +1194,7 @@ fn pointer(lib: Res<libui::Library>, mut game: ResMut<Game>, mut press: ResMut<P
             if pb != b || on_ui || from.distance(c) > CLICK_PX {
                 continue;
             }
+            let c = if b == MouseButton::Left { snap(&game, c) } else { c };
             if let Some((o, d)) = ray(c) {
                 if b == MouseButton::Left { game.click(o, d) } else { game.right_click(o, d) }
             }
@@ -1140,13 +1205,13 @@ fn pointer(lib: Res<libui::Library>, mut game: ResMut<Game>, mut press: ResMut<P
     match cursor {
         Some(c) if idle && !over_ui && game.mode == Mode::Aim => {
             if now - press.hover_at >= HOVER_EVERY {
-                if let Some((o, d)) = ray(c) {
+                if let Some((o, d)) = ray(snap(&game, c)) {
                     game.hover_at(o, d);
                 }
                 press.hover_at = now;
             }
         }
-        _ => game.hover = None,
+        _ => { game.hover = None; game.hover_aim = None; }
     }
 }
 
@@ -1191,6 +1256,33 @@ fn draw_markers(game: Res<Game>, mut gizmos: Gizmos) {
     }
     if let Some((w, false)) = game.hover {
         gizmos.sphere(Isometry3d::from_translation(Vec3::from_array(w)), 0.025, Color::WHITE);
+    }
+    // the object a click would charge, outlined, and the charge's reach at the current yield (glass breaks within it):
+    // a sphere for a blast charge, the 30 degree cone into the surface for a shaped one
+    if let (Some((w, _)), Some((oi, n))) = (game.hover, game.hover_aim)
+        && game.charges.len() < MAX_CHARGES
+    {
+        {
+            let b = boom_core::moves::Mover { sim: &game.sim, scene: &game.scene, assets: &game.assets }.world_box(oi);
+            let (lo, hi) = (Vec3::from(b.lo.to_array()), Vec3::from(b.hi.to_array()));
+            gizmos.cube(Transform::from_translation((lo + hi) * 0.5).with_scale(hi - lo), Color::srgba(1.0, 1.0, 1.0, 0.25));
+            let p = Vec3::from_array(w);
+            let reach_colour = Color::srgba(1.0, 0.85, 0.4, 0.35);
+            if game.kind == Kind::Shaped {
+                let axis = -Vec3::from_array(n).normalize_or(Vec3::NEG_Y);
+                let len = boom_core::sim::reach(game.yld, true);
+                let r = len * 30f32.to_radians().tan();
+                let end = p + axis * len;
+                let rot = Quat::from_rotation_arc(Vec3::Z, axis);
+                gizmos.circle(Isometry3d::new(end, rot), r, reach_colour);
+                for k in 0..8 {
+                    let a = k as f32 / 8.0 * std::f32::consts::TAU;
+                    gizmos.line(p, end + rot * Vec3::new(a.cos() * r, a.sin() * r, 0.0), reach_colour);
+                }
+            } else {
+                gizmos.sphere(Isometry3d::from_translation(p), boom_core::sim::reach(game.yld, false), reach_colour);
+            }
+        }
     }
 }
 
@@ -1360,6 +1452,17 @@ fn hud(game: Res<Game>, adapter: Option<Res<RenderAdapterInfo>>, diag: Res<Diagn
         (Mode::Done, None) => "done: Replay, Again, New seed or Reset".to_string(),
     };
     let mut text = format!("{name}   seed {}   {state}   [F1: help]", game.sim.seed());
+    if game.mode == Mode::Done {
+        let st = game.sim.stats();
+        let a = &st.all;
+        text.push_str(&format!("\nscore {}   {} pieces ({:.1} effective)   spread {:.2} m   farthest {:.2} m   peak {:.0} J   {:.2} s",
+            a.score, a.pieces, a.effective_pieces, a.spread_rms_m, a.max_distance_m, st.peak_kinetic_j, st.seconds));
+        if st.objects.len() > 1 {
+            for (id, o) in &st.objects {
+                text.push_str(&format!("\n  {id}: score {}   {} pieces   spread {:.2} m", o.score, o.pieces, o.spread_rms_m));
+            }
+        }
+    }
     if game.help {
         let gpu = adapter.map(|a| format!("{} ({:?})", a.name, a.backend)).unwrap_or_else(|| "?".into());
         let fps = diag.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0);
@@ -1370,6 +1473,7 @@ fn hud(game: Res<Game>, adapter: Option<Res<RenderAdapterInfo>>, diag: Res<Diagn
              Charge tool: click an object to place a charge, click a charge (or its list entry) to remove it, right click too.\n\
              I surface / inside    T blast / shaped    [ ] yield (Shift: bigger steps)    Ctrl+Z undo    Del clear\n\
              Move tool: drag an object, Shift+drag turns / tips it, Esc or click the floor deselects, Ctrl+Z undoes a move.\n\
+             S playback speed (0.25x / 0.5x / 1x / 2x)\n\
              Weather: W sky (clear, rain, snow, storm, hail, fog, sandstorm, heat haze)    G wind strength    H turn the wind\n\
              Camera: left drag orbit, right drag pan, wheel zoom.\n\n\
              {gpu}   {fps:.0} fps   {} bodies   physics {:.2} ms/step   settled in {} steps{limit}",
