@@ -1,0 +1,4 @@
+{"seed": 42, "charges": [], "objects": [
+ {"id": "mon", "asset": "monitor_c01", "pose": {"pos": [-0.6, 0, 0], "yaw": 0}},
+ {"id": "pole", "asset": "misc_pole_bamboo_a01", "pose": {"pos": [0.8, 0, 0], "yaw": 0}}
+]}

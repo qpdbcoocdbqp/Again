@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## 驗證
-- `scripts/verify.sh`（Git Bash）：Rust 測試（缺 `data/` 會失敗）、`clippy -D warnings`、ruff、lint-imports、pytest。回報完成前要跑，並附上輸出。
+- `scripts/verify.sh`（Git Bash）：Rust 測試（缺 `data/` 會失敗）、`clippy -D warnings`、自我測試 smoke（開遊戲視窗，要 GPU）、ruff、lint-imports、pytest。回報完成前要跑，並附上輸出。
 - Python 一律用 `~/.venv`，不要在專案裡建 `.venv`。
 
 ## 爆破遊戲（只有 Rust 版）
@@ -17,7 +17,7 @@
 
 ## 自我測試（環境變數，啟動 boom-app 時設定）
 - `BOOM_SHOTS`、`BOOM_FX_SHOTS=<目錄>`：自動截圖；`BOOM_PERF`、`BOOM_BENCH`：效能；`BOOM_DRIVE`：自動操作；`BOOM_AUDIO=0`：靜音。
-- 視窗開在其他視窗底下、不搶焦點，自我測試期間一直留在最底層。
+- 視窗一建立就送到其他視窗底下（`boom-app/src/bottom.rs`），不搶焦點。會開遊戲的測試一律在背景執行，不要蓋住使用者的視窗。
 
 ## 不要碰
 - `colab_quantize_flito.ipynb`（未納入版控）、`flito_lite/` 下逐字切片的第三方目錄（見 `pyproject.toml`）。

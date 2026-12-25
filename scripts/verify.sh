@@ -16,6 +16,11 @@ step "BOOM_REQUIRE_DATA=1 cargo test --release (native/)"
 step "cargo clippy --release --all-targets -- -D warnings (native/)"
 (cd native && cargo clippy --release --all-targets -- -D warnings)
 
+# the self-test opens the game (GPU; under the other windows) on the fixture scene: exit 0, screenshots, hover outline
+step "self-test smoke (boom-app BOOM_SHOTS)"
+(cd native && cargo build --release -p boom-app)
+"$BIN/python" -I scripts/selftest_smoke.py
+
 # Tracked files only, so stray local notebooks and scratch scripts do not fail the run.
 step "ruff check (tracked .py files)"
 git ls-files -z '*.py' | xargs -0 "$BIN/ruff" check --force-exclude

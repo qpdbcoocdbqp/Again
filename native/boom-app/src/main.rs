@@ -22,8 +22,9 @@ use bevy::render::render_resource::PrimitiveTopology;
 use bevy::render::renderer::RenderAdapterInfo;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::ui::RelativeCursorPosition;
-use bevy::window::{CursorIcon, PresentMode, PrimaryWindow, SystemCursorIcon, WindowLevel};
+use bevy::window::{CursorIcon, PresentMode, PrimaryWindow, SystemCursorIcon};
 mod bench;
+mod bottom;
 mod fx;
 mod import;
 mod libui;
@@ -515,11 +516,8 @@ fn main() {
     if std::env::var_os("BOOM_PERF").is_some() {
         app.add_systems(Last, perf);
     }
-    // the window opens under the others (see `window_level`); when played it becomes an ordinary window, while the
-    // self-tests stay at the bottom and never cover what the user is working on
-    if !self_test(&["BOOM_SHOTS", "BOOM_DRIVE", "BOOM_UNCAPPED", "BOOM_BENCH", "BOOM_FX_SHOTS", "BOOM_PERF"]) {
-        app.add_systems(Last, window_level);
-    }
+    // the window opens under the others, games and self-tests alike
+    app.add_observer(bottom::on_window_made);
     if std::env::var_os("BOOM_BENCH").is_some() {
         app.add_systems(Last, bench::bench);
     }
@@ -529,6 +527,7 @@ fn main() {
     // the frame-time self-tests measure what the GPU can do, not the display's refresh
     let present_mode = if self_test(&["BOOM_NOVSYNC", "BOOM_BENCH"]) { PresentMode::AutoNoVsync } else { PresentMode::default() };
     if let Some(dir) = std::env::var_os("BOOM_SHOTS") {
+        std::fs::create_dir_all(&dir).expect("BOOM_SHOTS: cannot create the screenshot folder");
         app.insert_resource(Shots { dir: PathBuf::from(dir), frame: 0, stage: 0, at: 0 }).add_systems(Last, shots);
     }
     app
@@ -545,8 +544,8 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window { title: "Boom (native)".into(), resolution: std::env::var("BOOM_WINDOW").ok().and_then(|v| { let (w, h) = v.split_once('x')?; Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)) })
                         .unwrap_or((1366, 768)).into(), present_mode,
-                        // open without taking the focus, under the other windows: starting the game does not cover them
-                        focused: false, window_level: WindowLevel::AlwaysOnBottom, ..default() }),
+                        // open without taking the focus; `bottom` sends it under the other windows as it appears
+                        focused: false, ..default() }),
                     ..default()
                 }),
             FrameTimeDiagnosticsPlugin::default(),
@@ -1150,6 +1149,8 @@ struct Dot(usize);
 struct Press {
     at: Option<(MouseButton, Vec2, bool)>,
     hover_at: f64,
+    /// BOOM_SHOTS: a pointer that stands in for the real one (the window opens under the others, away from the mouse)
+    test_cursor: Option<Vec2>,
 }
 
 /// Charge placement: a click (press and release within CLICK_PX, not started on the panel) places or removes a charge;
@@ -1163,7 +1164,7 @@ fn pointer(lib: Res<libui::Library>, mut game: ResMut<Game>, mut press: ResMut<P
         press.at = None;
         return;
     }
-    let cursor = window.cursor_position();
+    let cursor = press.test_cursor.or(window.cursor_position());
     let over_ui = ui.iter().any(|i| *i != Interaction::None);
     let ray = |c: Vec2| camera.viewport_to_world(cam_t, c).ok().map(|r| (r.origin.to_array(), r.direction.as_vec3().to_array()));
     // a point that misses everything moves to the nearest point a few pixels away that hits a surface
@@ -1329,18 +1330,6 @@ fn panel_layout(mut game: ResMut<Game>, q: Query<&ComputedNode, With<PanelRoot>>
         let h = c.size().y * c.inverse_scale_factor();
         if (h - game.panel_h).abs() > 0.5 {
             game.panel_h = h;
-        }
-    }
-}
-
-/// A few frames after start, the window (opened at the bottom, unfocused) becomes an ordinary one, so clicking it or
-/// its taskbar button brings it forward as usual. Making it ordinary does not raise it: on Windows winit moves a
-/// window that is not topmost with HWND_NOTOPMOST, which leaves it where it is.
-fn window_level(mut q: Query<&mut Window, With<PrimaryWindow>>, mut frames: Local<u32>) {
-    *frames += 1;
-    if *frames == 3 {
-        for mut w in &mut q {
-            w.window_level = WindowLevel::Normal;
         }
     }
 }
@@ -1564,8 +1553,10 @@ struct Shots {
 }
 
 /// Self-test: aim, detonate, wait for the end, replay; a screenshot at each stage, then exit.
+#[allow(clippy::too_many_arguments, reason = "a Bevy system: each argument is one resource or query it needs")]
 fn shots(mut commands: Commands, mut s: ResMut<Shots>, mut game: ResMut<Game>, diag: Res<DiagnosticsStore>,
-    mut exit: MessageWriter<AppExit>, cam: Query<(&Camera, &GlobalTransform), With<Camera3d>>, mut lib: ResMut<libui::Library>) {
+    mut exit: MessageWriter<AppExit>, cam: Query<(&Camera, &GlobalTransform), With<Camera3d>>, mut lib: ResMut<libui::Library>,
+    mut press: ResMut<Press>) {
     s.frame += 1;
     let since = s.frame - s.at;
     if game.scene.objects.is_empty() {
@@ -1591,7 +1582,12 @@ fn shots(mut commands: Commands, mut s: ResMut<Shots>, mut game: ResMut<Game>, d
                 }
             }
             game.placement = Placement::Surface;
+            // then rest the pointer on the object, above the charges: the aim picture shows the outline and the reach
+            // a click there would have
+            let o = Vec3::from(game.scene.objects[0].pose.pos) + Vec3::Y * 0.3;
+            press.test_cursor = camera.world_to_viewport(t, o).ok();
         }
+        s.at = s.frame; // wait for the hover to update before the aim picture
         info!("self-test clicks placed {} charges: {:?}", game.charges.len(), game.charges.iter().map(|c| (c.object.clone(), c.chunk.clone(), c.inside)).collect::<Vec<_>>());
         if game.charges.is_empty() {
             let c = game.default_charge();
@@ -1608,6 +1604,8 @@ fn shots(mut commands: Commands, mut s: ResMut<Shots>, mut game: ResMut<Game>, d
     };
     match s.stage {
         0 if since >= 90 => {
+            info!("self-test hover: {} (pointer {:?}, dot {:?})", if game.hover_aim.is_some() { "outline and reach shown" } else { "none" }, press.test_cursor, game.hover);
+            press.test_cursor = None;
             shot("aim");
             game.act(Action::Detonate);
         }
