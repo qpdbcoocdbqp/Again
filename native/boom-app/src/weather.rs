@@ -2,7 +2,13 @@
 //! fall or blow through the room, carried by the wind; fog, sand, storm and heat haze also fill the air (distance fog
 //! on the camera, and a warm light for heat). The wind's push on debris is physics (boom-core `Sim::blow`); here it
 //! only tilts and carries the particles. Particles move on real time, so they keep falling in every mode.
+//! Heat haze also bends the picture: a post-processing pass (heat.wgsl) on the camera while the sky is Heat.
 use crate::Game;
+use bevy::core_pipeline::fullscreen_material::{FullscreenMaterial, FullscreenMaterialPlugin};
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::render_resource::ShaderType;
+use bevy::shader::ShaderRef;
+use bevy::window::PrimaryWindow;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use boom_core::sim::{Sky, Weather};
@@ -127,7 +133,43 @@ pub struct WeatherPlugin;
 
 impl Plugin for WeatherPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).add_systems(Update, (update, air));
+        bevy::asset::embedded_asset!(app, "heat.wgsl");
+        app.add_plugins(FullscreenMaterialPlugin::<Haze>::default())
+            .add_systems(Startup, setup)
+            .add_systems(Update, (update, air, haze));
+    }
+}
+
+/// The heat-haze pass on the camera (heat.wgsl): its time, strength and the screen's aspect.
+#[derive(Component, ExtractComponent, Clone, Copy, ShaderType, Default)]
+pub struct Haze {
+    time: f32,
+    strength: f32,
+    aspect: f32,
+    _pad: f32,
+}
+
+impl FullscreenMaterial for Haze {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://boom_app/heat.wgsl".into()
+    }
+}
+
+/// Largest sideways shift of the heat haze, as a share of the screen width.
+pub const HAZE: f32 = 0.003;
+
+/// The heat-haze pass is on the camera exactly while the sky is Heat; its time runs on real time.
+fn haze(mut commands: Commands, game: Res<Game>, time: Res<Time<Real>>, windows: Query<&Window, With<PrimaryWindow>>,
+    mut cam: Query<(Entity, Option<&mut Haze>), With<Camera3d>>) {
+    let on = game.scene.weather.sky == Sky::Heat;
+    let aspect = windows.single().map(|w| w.width() / w.height().max(1.0)).unwrap_or(16.0 / 9.0);
+    for (e, h) in &mut cam {
+        match (on, h) {
+            (true, Some(mut h)) => { h.time = time.elapsed_secs() % 3600.0; h.aspect = aspect; }
+            (true, None) => { commands.entity(e).insert(Haze { time: 0.0, strength: HAZE, aspect, _pad: 0.0 }); }
+            (false, Some(_)) => { commands.entity(e).remove::<Haze>(); }
+            (false, None) => {}
+        }
     }
 }
 
