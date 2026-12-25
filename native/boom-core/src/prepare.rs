@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// physics.json format version (prepare.py VERSION).
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// m: vertices on the same point of this grid are one point when finding components (prepare.py MERGE_TOL).
 pub const MERGE_TOL: f64 = 1e-5;
 /// Vertex weld for the watertight test: trimesh merges vertices rounded to 8 decimals (tol.merge = 1e-8).

@@ -3,7 +3,8 @@
 //! chunk without one is drawn from its part in physics.json, with the dark screen-glass look for parts of kind glass.
 //!
 //! Every pieces.glb has looks: app/boom/prepare.py writes each part's colour (linear, as glTF wants) and, for glass
-//! parts, the same dark glass `part_material` draws (its GLASS_LOOK).
+//! parts, the same dark glass `part_material` draws (its GLASS_LOOK). Data from an older prepare.py loads without them
+//! (`Physics::looks_drawable`), so it is drawn from its parts.
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;

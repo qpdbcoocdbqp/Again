@@ -42,7 +42,7 @@ fn by_part(d: &Data) -> HashMap<String, Vec<&ChunkData>> {
 fn fixture_kinds_extras_bodies_and_closed() {
     let p = prepare::prepare(&fixture(), "fixture").unwrap();
     let d = &p.data;
-    assert_eq!((d.version, d.source.as_str(), d.joints.len()), (2, "glb", 0));
+    assert_eq!((d.version, d.source.as_str(), d.joints.len()), (3, "glb", 0));
     let part = |n: &str| d.parts.iter().find(|p| p.name == n).unwrap_or_else(|| panic!("no part {n}: {:?}", d.parts.iter().map(|p| &p.name).collect::<Vec<_>>()));
     assert_eq!(part("Box").kind, "plastic");
     assert_eq!(part("Lamp/m_opaque__metal__steel").kind, "metal");
@@ -258,8 +258,9 @@ fn parity_with_prepare_py_on_real_assets() {
 #[test]
 fn loading_existing_assets_is_unchanged_by_transforms() {
     // today's pieces.glb have identity transforms: the chunks' world geometry spans physics.json's bbox
-    let Some(data) = boom_core::testdata::data_dir(&["monitor_c01"]) else { return };
-    for n in ["monitor_c01", "misc_pole_bamboo_a01"] {
+    let assets = ["monitor_c01", "misc_pole_bamboo_a01"];
+    let Some(data) = boom_core::testdata::data_dir(&assets) else { return };
+    for n in assets {
         let a = Asset::load(&data.join(n)).unwrap();
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for c in a.chunks.values() {
@@ -272,6 +273,32 @@ fn loading_existing_assets_is_unchanged_by_transforms() {
         let [wl, wh] = a.physics.bbox;
         assert!((0..3).all(|k| (lo[k] - wl[k]).abs() < 2e-6 && (hi[k] - wh[k]).abs() < 2e-6), "{n}: {lo:?} {hi:?} vs {:?}", a.physics.bbox);
         assert!(a.textures.is_empty());
+    }
+}
+
+#[test]
+fn old_prepare_py_output_is_drawn_from_its_parts() {
+    // prepare.py before version 3 wrote sRGB colours as linear factors and plain glass into pieces.glb: such data is
+    // drawn from its parts (no looks), as before; from version 3 on, and anything boom-core made (source), with looks
+    let Some(data) = boom_core::testdata::data_dir(&["monitor_c01"]) else { return };
+    let src = data.join("monitor_c01/boom");
+    let text = std::fs::read_to_string(src.join("physics.json")).unwrap();
+    let mut v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["version"], 3);
+    for (tag, version, source, looks) in [("v2", 2, None, false), ("v3", 3, None, true), ("v2glb", 2, Some("glb"), true)] {
+        let d = tmp(tag).join("monitor_c01");
+        std::fs::create_dir_all(d.join("boom")).unwrap();
+        std::fs::copy(src.join("pieces.glb"), d.join("boom/pieces.glb")).unwrap();
+        v["version"] = version.into();
+        match source {
+            Some(s) => v["source"] = s.into(),
+            None => { v.as_object_mut().unwrap().remove("source"); }
+        }
+        std::fs::write(d.join("boom/physics.json"), v.to_string()).unwrap();
+        let a = Asset::load(&d).unwrap();
+        assert!(!a.chunks.is_empty());
+        assert!(a.chunks.values().all(|c| c.look.is_some() == looks), "{tag}");
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
 }
 
