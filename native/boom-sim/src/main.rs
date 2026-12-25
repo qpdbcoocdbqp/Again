@@ -1,6 +1,6 @@
-//! Headless engine for the Blender version of the game (app/boom/blendgame): the same `boom_core::sim::Sim` and the
-//! same Move tool rules (`boom_core::moves`, as native/boom-app/src/movetool.rs applies them) the native game runs,
-//! as a long-running process Blender talks to.
+//! Headless engine: the same `boom_core::sim::Sim` and Move tool rules (`boom_core::moves`, as
+//! native/boom-app/src/movetool.rs applies them) the native game runs, as a long-running process driven over stdin
+//! (written for the former Blender version; its tests check recordings stay deterministic), plus the glb import.
 //!
 //!     boom-sim serve <data dir>       assets are read from <data dir>/<asset>/boom/{physics.json,pieces.glb}
 //!     boom-sim import <file.glb> --name NAME [--data DIR]

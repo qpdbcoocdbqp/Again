@@ -1,4 +1,4 @@
-//! Port of the pure geometry helpers of app/boom/web/fracture.js (measure, hullPoints).
+//! Pure geometry helpers (measure, hull points), first ported from the former web version's fracture.js.
 
 /// Minimum collider thickness for thin shells (see fracture.js).
 pub const MIN_COLLIDER_THICKNESS: f32 = 0.008;

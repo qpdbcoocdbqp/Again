@@ -283,46 +283,6 @@ fn loading_existing_assets_is_unchanged_by_transforms() {
     }
 }
 
-/// monitor_c01 re-exported through Blender (`python -m app.boom.blender monitor_c01 --export <glb>`): $BOOM_MONITOR_BLENDER_GLB,
-/// else native/target/fixtures/monitor_c01_blender.glb.
-fn blender_monitor() -> Option<PathBuf> {
-    std::env::var_os("BOOM_MONITOR_BLENDER_GLB").map(PathBuf::from)
-        .or_else(|| Some(manifest().join("../target/fixtures/monitor_c01_blender.glb")))
-        .filter(|p| p.is_file())
-}
-
-#[test]
-fn a_blender_re_export_of_monitor_has_the_same_chunks() {
-    let (Some(data), Some(glb)) = (data_dir(), blender_monitor()) else {
-        println!("skipped: needs data/monitor_c01 and a Blender re-export (BOOM_MONITOR_BLENDER_GLB or target/fixtures/monitor_c01_blender.glb)");
-        return;
-    };
-    let orig = data.join("monitor_c01");
-    let want: Value = serde_json::from_str(&std::fs::read_to_string(orig.join("boom/physics.json")).unwrap()).unwrap();
-    // 1. the loader, on the original physics.json with Blender's pieces.glb: the same chunk geometry
-    let dir = tmp("monitor_blender");
-    std::fs::create_dir_all(dir.join("monitor_c01/boom")).unwrap();
-    std::fs::copy(orig.join("boom/physics.json"), dir.join("monitor_c01/boom/physics.json")).unwrap();
-    std::fs::copy(&glb, dir.join("monitor_c01/boom/pieces.glb")).unwrap();
-    let (a, b) = (Asset::load(&orig).unwrap(), Asset::load(&dir.join("monitor_c01")).unwrap());
-    assert_eq!(a.chunks.len(), b.chunks.len());
-    for (n, ca) in &a.chunks {
-        let cb = &b.chunks[n];
-        let d: f32 = (0..3).map(|k| (ca.m.centroid[k] - cb.m.centroid[k]).abs()).fold(0.0, f32::max);
-        assert!((ca.m.area - cb.m.area).abs() <= 1e-4 * ca.m.area + 1e-9 && d < 1e-4, "{n}: area {} vs {}, centroid off by {d}", ca.m.area, cb.m.area);
-    }
-    // 2. prepare on Blender's glb: chunk for chunk the original's (Blender drops a few degenerate triangles)
-    let got = prepare::prepare(&glb, "monitor_c01").unwrap().data;
-    let p = compare("monitor_c01 (Blender)", &want, &got, 1e-3);
-    println!("blender round trip monitor_c01: {p:?}");
-    assert_eq!(p.closed_mismatch, 0);
-    // a chunk's centroid is the mean of its vertices (prepare.py), and Blender splits vertices along sharp edges:
-    // it moves a little; the area-weighted centroids of part 1 do not
-    let size = got.size_m.iter().copied().fold(0.0, f64::max);
-    assert!(p.max_area_rel < 1e-4 && p.max_volume_rel < 1e-3 && p.max_centroid < 0.01 * size, "{p:?}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 #[test]
 fn glb_read_places_the_child_by_both_transforms() {
     let s = glb::read(&fixture()).unwrap();

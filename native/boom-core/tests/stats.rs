@@ -1,4 +1,4 @@
-//! The results of an explosion (`Sim::stats`, the formulas of the web version's `Sim.stats()`) and the charge reach
+//! The results of an explosion (`Sim::stats`, the formulas of the former web version's `Sim.stats()`) and the charge reach
 //! drawn while aiming.
 use boom_core::sim::{reach, Summary};
 
@@ -18,7 +18,7 @@ fn summary_weights_by_mass() {
 
 #[test]
 fn reach_matches_the_web_version() {
-    // app/boom/web/aim.js reachOf: sqrt(max(K y boost / 2 / (4 kg/m² * 3 m/s) - R0², 0.0004)), K 20, R0 0.1, cone x3
+    // the former web version's aim.js reachOf: sqrt(max(K y boost / 2 / (4 kg/m² * 3 m/s) - R0², 0.0004)), K 20, R0 0.1, cone x3
     assert!((reach(0.5, false) - (20.0f32 * 0.5 * 0.5 / 12.0 - 0.01).sqrt()).abs() < 1e-6);
     assert!((reach(1.0, true) - (20.0f32 * 3.0 * 0.5 / 12.0 - 0.01).sqrt()).abs() < 1e-6);
     assert_eq!(reach(0.0, false), 0.02);

@@ -1,29 +1,19 @@
-"""Asset library for the explosion game: browse data/catalog.db, download assets, refresh the catalog.
+"""Asset catalog for the explosion game: search data/catalog.db and refresh it from Hugging Face.
 
-Long operations run as jobs on one worker thread (one at a time, the rest queue):
-    queued -> downloading | syncing -> preparing -> done | error
-A download is only "done" after app.boom.prepare built the game data, which proves the asset is playable.
-The download/prepare/sync functions are injectable so tests can use fakes (no network).
+The native game (native/boom-core/src/library.rs) reads catalog.db itself and runs app.boom.library_cli to download an
+asset and build its game data, or to refresh the catalog with `sync_catalog`.
 """
-import importlib
-import itertools
-import queue
 import sqlite3
-import threading
-import time
-from collections.abc import Callable
-from contextlib import closing, nullcontext
+from contextlib import closing
 from datetime import UTC, datetime
 
 from huggingface_hub.utils import filter_repo_objects
 
-from app.asset import asset_available, list_assets
-from app.boom.prepare import prepare as build
+from app.asset import list_assets
 from src import catalog
-from src.simready import download_asset, download_patterns, repo_files
+from src.simready import download_patterns, repo_files
 
 MAX_LIMIT = 200
-KEEP_JOBS = 50  # finished jobs stay pollable until this many newer ones exist
 
 
 def catalog_page(q: str = "", limit: int = 50, offset: int = 0) -> dict:
@@ -75,89 +65,3 @@ def sync_catalog() -> int:
         con.execute("DELETE FROM assets")
         con.executemany("INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
     return len(rows)
-
-
-def load_test_sync(spec: str) -> Callable[[], int]:
-    """TEST ONLY: serve.py calls this when BOOM_TEST_SYNC="module:function" is set, so browser tests can swap the
-    1-2 minute network sync for a fake. Never set in normal use."""
-    module, _, func = spec.partition(":")
-    return getattr(importlib.import_module(module), func)
-
-
-class Library:
-    def __init__(self, download: Callable[[str], object] = download_asset, prepare: Callable[[str], object] | None = None,
-                 sync: Callable[[], int] = sync_catalog, build_lock=None):
-        self._download, self._sync = download, sync
-        self._prepare = prepare or build
-        self._build_lock = build_lock or nullcontext()  # serve.py passes its lock: one build at a time
-        self._jobs: dict[str, dict] = {}
-        self._queue: queue.Queue[str] = queue.Queue()
-        self._ids = itertools.count(1)
-        self._lock = threading.Lock()
-        self._worker: threading.Thread | None = None
-
-    def submit(self, kind: str, name: str | None = None) -> dict:
-        """Queue a "download" (of `name`, which the caller has checked against the catalog) or a "sync" job.
-        An identical job that is still waiting or running is returned instead of queueing a duplicate."""
-        assert kind in ("download", "sync")
-        with self._lock:
-            for j in self._jobs.values():
-                if j["kind"] == kind and j["name"] == name and j["state"] not in ("done", "error"):
-                    return dict(j)
-            job = {"id": str(next(self._ids)), "kind": kind, "name": name, "state": "queued", "message": "",
-                   "started": None, "finished": None, "created": time.time()}
-            self._jobs[job["id"]] = job
-            for old in [i for i, j in self._jobs.items() if j["finished"]][:-KEEP_JOBS]:
-                del self._jobs[old]
-            self._queue.put(job["id"])
-            if self._worker is None:
-                self._worker = threading.Thread(target=self._run_forever, daemon=True, name="boom-library")
-                self._worker.start()
-            return dict(job)
-
-    def get(self, job_id: str) -> dict | None:
-        with self._lock:
-            j = self._jobs.get(job_id)
-            return dict(j) if j else None
-
-    def wait(self, job_id: str, timeout: float = 30) -> dict:
-        """Block until the job ended (for tests)."""
-        end = time.time() + timeout
-        while time.time() < end:
-            j = self.get(job_id)
-            if j and j["state"] in ("done", "error"):
-                return j
-            time.sleep(0.01)
-        raise TimeoutError(job_id)
-
-    def _set(self, job: dict, **kw):
-        with self._lock:
-            job.update(kw)
-
-    def _run_forever(self):
-        while True:
-            job = self._jobs.get(self._queue.get())
-            if job:
-                self._run(job)
-
-    def _run(self, job: dict):
-        name = job["name"]
-        self._set(job, started=time.time(), state="syncing" if job["kind"] == "sync" else "downloading")
-        try:
-            if job["kind"] == "sync":
-                n = self._sync()
-                self._set(job, state="done", message=f"{n} assets in the catalog", finished=time.time())
-                return
-            # always download: huggingface_hub skips complete files, so this is cheap and repairs a partial download
-            self._download(name)
-            if not asset_available(name):
-                raise RuntimeError("the download finished but no asset files appeared under data/")
-        except Exception as e:  # noqa: BLE001 - whatever fails becomes the job's error message
-            return self._set(job, state="error", message=f"{type(e).__name__}: {e}"[:500], finished=time.time())
-        self._set(job, state="preparing")
-        try:
-            with self._build_lock:
-                self._prepare(name)
-        except Exception as e:  # noqa: BLE001 - files stay on disk; the user sees why the game cannot use them
-            return self._set(job, state="error", message=f"downloaded, but not playable: {e}"[:500], finished=time.time())
-        self._set(job, state="done", message="ready to play", finished=time.time())

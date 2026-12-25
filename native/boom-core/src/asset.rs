@@ -1,5 +1,5 @@
-//! Asset data: `boom/physics.json` + `boom/pieces.glb` (one mesh node per chunk), as the web game loads them
-//! (app/boom/web/assets.js). pieces.glb is read with `glb::read`: node transforms are applied, and each chunk keeps
+//! Asset data: `boom/physics.json` + `boom/pieces.glb` (one mesh node per chunk), as the former web game loaded them.
+//! pieces.glb is read with `glb::read`: node transforms are applied, and each chunk keeps
 //! its material (`Chunk::look`), UVs (`Geom::uv`) and base-colour texture (`Asset::textures`).
 use crate::glb::{self, Look, Texture};
 use crate::geom::{hull_points, measure, Geom, Measure, MIN_COLLIDER_THICKNESS};

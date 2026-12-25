@@ -2,7 +2,6 @@
 Run: python -m tests.test_boom  (also pytest-compatible)."""
 from app.asset import load_parts
 from app.boom.prepare import DEFAULT_PHYSICS, components, prepare
-from app.boom.serve import WEB_DIR, inside
 
 TV = prepare("monitor_c01")
 POLE = prepare("misc_pole_bamboo_a01")
@@ -48,44 +47,3 @@ def test_glb_and_json_are_written():
     from app.boom.prepare import out_dir
     for a in ("monitor_c01", "misc_pole_bamboo_a01"):
         assert (out_dir(a) / "pieces.glb").stat().st_size > 0 and (out_dir(a) / "physics.json").exists()
-
-
-def test_static_files_stay_inside_their_folder():
-    assert inside(WEB_DIR, "game.js") is not None
-    assert inside(WEB_DIR, "../serve.py") is None
-    assert inside(WEB_DIR, "../../../pyproject.toml") is None
-    assert inside(WEB_DIR, "missing.js") is None
-
-
-def test_server_error_with_multiline_non_latin_message_is_a_valid_response():
-    import threading
-    import urllib.error
-    import urllib.request
-    from http.server import ThreadingHTTPServer
-
-    from app.boom import serve
-
-    def broken(name, force=False):
-        raise ValueError("建置失敗\nsecond line")
-
-    original, serve.prepare = serve.prepare, broken
-    server = ThreadingHTTPServer(("127.0.0.1", 0), serve.Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/asset/monitor_c01/physics.json", timeout=10)
-        raise AssertionError("expected HTTP 500")
-    except urllib.error.HTTPError as e:
-        assert e.code == 500
-        assert "建置失敗" in e.read().decode("utf-8")
-    finally:
-        serve.prepare = original
-        server.shutdown()
-        server.server_close()
-
-
-if __name__ == "__main__":
-    tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for name, fn in tests:
-        fn()
-        print("ok", name)
-    print(f"{len(tests)} passed")

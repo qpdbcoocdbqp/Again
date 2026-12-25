@@ -1,4 +1,5 @@
-//! Native port of the boom game's simulation core (app/boom/web: assets.js, fracture.js, physics.js).
+//! The boom game's simulation core. It began as a port of the former web version (assets.js, fracture.js, physics.js,
+//! removed; see git history before the removal commit): comments still name those functions where a rule came from.
 pub mod asset;
 mod cap;
 pub mod cover;

@@ -1,5 +1,5 @@
-//! Port of app/boom/web/physics.js: room, objects, contact filter, settling, detonation and the live step.
-//! Same constants and rules as the web version (not bit-identical to it: a different Rapier and float code).
+//! Room, objects, contact filter, settling, detonation and the live step (first ported from the former web version's
+//! physics.js, whose function names the comments still give).
 use crate::cover;
 use crate::asset::Asset;
 use crate::fracture::{fracture, rng_for, Rng};
