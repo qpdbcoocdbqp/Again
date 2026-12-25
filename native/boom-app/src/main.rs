@@ -736,12 +736,12 @@ fn rebuild(mut commands: Commands, mut game: ResMut<Game>, old: Query<Entity, Wi
             if outer > 0 {
                 let mesh = g.meshes.entry(key.clone()).or_insert_with(|| meshes.add(geom_mesh(&pc.geom, 0..outer))).clone();
                 // the chunk's look (fragments too: they keep its UVs), else the part's material
-                let mat = g.materials.piece(&g.data, asset, &g.assets[asset], &pc.chunk, pc.part, &mut materials, &mut images);
+                let mat = g.materials.piece(asset, &g.assets[asset], &pc.chunk, pc.part, &mut materials, &mut images);
                 children.push(commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat))).id());
             }
             if outer < tris {
                 let mesh = g.meshes.entry(format!("{key}#inner")).or_insert_with(|| meshes.add(geom_mesh(&pc.geom, outer..tris))).clone();
-                let mat = g.materials.interior(&g.data, asset, &g.assets[asset], &pc.chunk, pc.part, &mut materials, &mut images);
+                let mat = g.materials.interior(asset, &g.assets[asset], &pc.chunk, pc.part, &mut materials, &mut images);
                 children.push(commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat))).id());
             }
         }

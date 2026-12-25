@@ -20,8 +20,34 @@ from app.glb import vertex_normals
 from app.recipe import default_material
 from src.simready import CACHE_DIR, root_usd
 
-VERSION = 2                      # bump when the output format or content changes; older outputs are rebuilt
+VERSION = 3                      # bump when the output format or content changes; older outputs are rebuilt
+# 3: pieces.glb colours are linear (glTF), and glass parts carry the dark screen-glass look the game draws
 MERGE_TOL = 1e-5                 # m: vertices closer than this are the same point when finding components
+# The look of a glass part in pieces.glb (sRGB colour): the dark glossy screen glass the game draws for parts of kind glass.
+GLASS_LOOK = {"base_color": [0.02, 0.024, 0.027], "roughness": 0.04, "metallic": 0.0}
+
+
+def srgb_to_linear(c: float) -> float:
+    """An sRGB channel (0-1) as linear light, as glTF's baseColorFactor holds it."""
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def exact_colours(glb: bytes, factors: dict[str, list[float]]) -> bytes:
+    """A glb with the baseColorFactor of each named material set to `factors` exactly: trimesh stores colours as 8-bit,
+    which turns dark linear colours (the glass, 0.0015) to black."""
+    length = int.from_bytes(glb[12:16], "little")
+    assert glb[:4] == b"glTF" and glb[16:20] == b"JSON", "not a glb with a JSON chunk first"
+    doc = json.loads(glb[20:20 + length])
+    for m in doc.get("materials", []):
+        if m.get("name") in factors:
+            m.setdefault("pbrMetallicRoughness", {})["baseColorFactor"] = factors[m["name"]]
+    text = json.dumps(doc, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)  # chunks are 4-byte aligned; JSON pads with spaces
+    rest = glb[20 + length:]
+    total = 12 + 8 + len(text) + len(rest)
+    return (glb[:8] + total.to_bytes(4, "little") + len(text).to_bytes(4, "little") + b"JSON" + text + rest)
+
+
 # Wall thickness assumed for open (non-watertight) shells, by material kind; mass = area x shell x density.
 SHELL_M = {"metal": 0.002, "plastic": 0.003, "rubber": 0.005, "fabric": 0.003, "glass": 0.004}
 DEFAULT_SHELL_M = 0.003
@@ -171,7 +197,7 @@ def build(asset: str) -> dict:
             bodies.append(p.body or ROOT_BODY)
     body_index = {b: i for i, b in enumerate(bodies)}
 
-    part_info, chunks = [], []
+    part_info, chunks, factors = [], [], {}
     scene = trimesh.Scene()
     for pi, p in enumerate(parts):
         kind = "glass" if pi == screen else material_kind(p.material)
@@ -183,9 +209,11 @@ def build(asset: str) -> dict:
             "shell_m": SHELL_M.get(kind, DEFAULT_SHELL_M),
             "color": look["base_color"], "roughness": look["roughness"], "metallic": look["metallic"],
         })
+        drawn = GLASS_LOOK if kind == "glass" else look
+        factors[f"p{pi}"] = [*(round(srgb_to_linear(c), 7) for c in drawn["base_color"]), 1.0]
         material = trimesh.visual.material.PBRMaterial(
-            name=f"p{pi}", baseColorFactor=[*look["base_color"], 1.0], metallicFactor=look["metallic"],
-            roughnessFactor=look["roughness"], doubleSided=True)
+            name=f"p{pi}", baseColorFactor=factors[f"p{pi}"], metallicFactor=drawn["metallic"],
+            roughnessFactor=drawn["roughness"], doubleSided=True)
         v_all = yup(p.vertices)
         n_all = vertex_normals(v_all, p.triangles)
         for faces in components(p):
@@ -222,7 +250,7 @@ def build(asset: str) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     glb = out / "pieces.glb"
     tmp = glb.with_suffix(".tmp")
-    tmp.write_bytes(scene.export(file_type="glb", include_normals=True))
+    tmp.write_bytes(exact_colours(scene.export(file_type="glb", include_normals=True), factors))
     tmp.replace(glb)
     js = out / "physics.json"
     tmp = js.with_suffix(".tmp")

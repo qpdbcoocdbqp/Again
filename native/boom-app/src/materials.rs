@@ -2,9 +2,8 @@
 //! alpha mode and base-colour texture (sampled with the piece's own UVs, so fragments keep their chunk's texture). A
 //! chunk without one is drawn from its part in physics.json, with the dark screen-glass look for parts of kind glass.
 //!
-//! pieces.glb files written by app/boom/prepare.py (trimesh) hold each part's sRGB colour as its baseColorFactor,
-//! although glTF factors are linear, and nothing beyond the part. Their looks are not used: their chunks are drawn
-//! from the part as before, which keeps their colours and the glass look.
+//! Every pieces.glb has looks: app/boom/prepare.py writes each part's colour (linear, as glTF wants) and, for glass
+//! parts, the same dark glass `part_material` draws (its GLASS_LOOK).
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
@@ -12,8 +11,6 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use boom_core::asset::{Asset, Part};
 use boom_core::glb::{self, Look, Texture};
 use std::collections::HashMap;
-use std::io::Read;
-use std::path::Path;
 
 /// What a piece's material is made from: its part (no usable look), or a look, by value. Chunks with equal looks
 /// share one material.
@@ -50,24 +47,21 @@ impl From<&Look> for LookKey {
     }
 }
 
-/// Materials and textures made so far, per asset; and per asset whether its looks are used (see the module doc).
+/// Materials and textures made so far, per asset.
 #[derive(Default)]
 pub struct Cache {
     materials: HashMap<(String, Key), Handle<StandardMaterial>>,
     images: HashMap<(String, usize), Option<Handle<Image>>>,
-    use_looks: HashMap<String, bool>,
     /// The interior material of each piece material, by asset, that material and whether the part is glass (chunks of
     /// a glass and a non-glass part can share one look, but not one interior).
     interiors: HashMap<(String, AssetId<StandardMaterial>, bool), Handle<StandardMaterial>>,
 }
 
 impl Cache {
-    /// Forget the materials and textures of asset `name`, and whether its looks are used, so that they are made again
-    /// from its new data.
+    /// Forget the materials and textures of asset `name`, so that they are made again from its new data.
     pub fn forget(&mut self, name: &str) {
         self.materials.retain(|k, _| k.0 != name);
         self.images.retain(|k, _| k.0 != name);
-        self.use_looks.remove(name);
         self.interiors.retain(|k, _| k.0 != name);
     }
 
@@ -85,21 +79,17 @@ impl Cache {
         a
     }
 
-    /// Hold a stand-in material, texture and looks flag for part `part` of asset `name`.
+    /// Hold a stand-in material and texture for part `part` of asset `name`.
     #[cfg(test)]
     pub fn insert_for_test(&mut self, name: &str, part: usize) {
         self.materials.insert((name.to_string(), Key::Part(part)), Handle::default());
         self.images.insert((name.to_string(), part), None);
-        self.use_looks.insert(name.to_string(), true);
     }
 
-    /// The material of a piece of `chunk` (part `part`) of asset `name`, loaded from `data/<name>`.
-    #[allow(clippy::too_many_arguments, reason = "the piece, its asset and the two Bevy asset stores")]
-    pub fn piece(&mut self, data: &Path, name: &str, asset: &Asset, chunk: &str, part: usize,
+    /// The material of a piece of `chunk` (part `part`) of asset `name`.
+    pub fn piece(&mut self, name: &str, asset: &Asset, chunk: &str, part: usize,
         materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Handle<StandardMaterial> {
-        let use_looks = *self.use_looks.entry(name.to_string())
-            .or_insert_with(|| !glb_generator(&data.join(name).join("boom/pieces.glb")).is_some_and(|g| g.contains("trimesh")));
-        let look = asset.chunks.get(chunk).and_then(|c| c.look.as_ref()).filter(|_| use_looks);
+        let look = asset.chunks.get(chunk).and_then(|c| c.look.as_ref());
         let key = look.map_or(Key::Part(part), |l| Key::Look(l.into()));
         if let Some(h) = self.materials.get(&(name.to_string(), key.clone())) {
             return h.clone();
@@ -122,17 +112,15 @@ impl Cache {
 
     /// The material of the cap faces of a fragment of `chunk` (see `Geom::inner`): the bared inside of the solid, made
     /// from the piece's own material by `interior_material`.
-    #[allow(clippy::too_many_arguments, reason = "the piece, its asset and the two Bevy asset stores")]
-    pub fn interior(&mut self, data: &Path, name: &str, asset: &Asset, chunk: &str, part: usize,
+    pub fn interior(&mut self, name: &str, asset: &Asset, chunk: &str, part: usize,
         materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Handle<StandardMaterial> {
-        let outer = self.piece(data, name, asset, chunk, part, materials, images);
+        let outer = self.piece(name, asset, chunk, part, materials, images);
         let glass = asset.physics.parts.get(part).is_some_and(|p| p.kind == "glass");
         let key = (name.to_string(), outer.id(), glass);
         if let Some(h) = self.interiors.get(&key) {
             return h.clone();
         }
-        let use_looks = self.use_looks.get(name).copied().unwrap_or(false);
-        let tint = asset.chunks.get(chunk).and_then(|c| c.look.as_ref()).filter(|_| use_looks)
+        let tint = asset.chunks.get(chunk).and_then(|c| c.look.as_ref())
             .and_then(|l| l.texture).and_then(|t| asset.textures.get(t)).and_then(texture_mean);
         let m = materials.get(&outer).map(|o| interior_material(o, tint, glass)).unwrap_or_default();
         let h = materials.add(m);
@@ -225,20 +213,6 @@ pub fn texture_image(t: &Texture) -> Option<Image> {
     Some(img)
 }
 
-/// `asset.generator` of a glb file, read from its JSON chunk.
-fn glb_generator(path: &Path) -> Option<String> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut head = [0u8; 20];
-    f.read_exact(&mut head).ok()?;
-    if &head[0..4] != b"glTF" || &head[16..20] != b"JSON" {
-        return None;
-    }
-    let mut json = vec![0u8; u32::from_le_bytes([head[12], head[13], head[14], head[15]]) as usize];
-    f.read_exact(&mut json).ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&json).ok()?;
-    v["asset"]["generator"].as_str().map(str::to_string)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,10 +290,15 @@ mod tests {
     }
 
     #[test]
-    fn generator_of_glb() {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../boom-core/tests/fixtures/scene.glb");
-        let g = glb_generator(&fixture).unwrap();
-        assert!(!g.contains("trimesh"), "{g}");
-        assert_eq!(glb_generator(Path::new("no/such.glb")), None);
+    fn prepared_glass_look_draws_like_the_part_glass() {
+        // prepare.py's GLASS_LOOK (sRGB 0.02, 0.024, 0.027; roughness 0.04), written linear into pieces.glb
+        let lin = |c: f32| Color::srgb(c, 0.0, 0.0).to_linear().red;
+        let look = Look { base_color: [lin(0.02), lin(0.024), lin(0.027), 1.0], roughness: 0.04, metallic: 0.0, ..Look::default() };
+        let (a, b) = (look_material(&look, None), part_material(&part("glass")));
+        let (ca, cb) = (a.base_color.to_linear(), b.base_color.to_linear());
+        for (x, y) in [(ca.red, cb.red), (ca.green, cb.green), (ca.blue, cb.blue), (ca.alpha, cb.alpha)] {
+            assert!((x - y).abs() < 1e-6, "{ca:?} vs {cb:?}");
+        }
+        assert_eq!((a.perceptual_roughness, a.metallic, a.alpha_mode), (b.perceptual_roughness, b.metallic, b.alpha_mode));
     }
 }

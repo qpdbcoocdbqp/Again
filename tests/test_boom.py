@@ -1,5 +1,7 @@
 """Checks for the explosion game's data (need data/monitor_c01 and data/misc_pole_bamboo_a01 downloaded).
 Run: python -m tests.test_boom  (also pytest-compatible)."""
+import pytest
+
 from app.asset import load_parts
 from app.boom.prepare import DEFAULT_PHYSICS, components, prepare
 
@@ -47,3 +49,18 @@ def test_glb_and_json_are_written():
     from app.boom.prepare import out_dir
     for a in ("monitor_c01", "misc_pole_bamboo_a01"):
         assert (out_dir(a) / "pieces.glb").stat().st_size > 0 and (out_dir(a) / "physics.json").exists()
+
+
+def test_glb_colours_are_exact_linear_and_glass_is_the_game_glass():
+    import json
+    import struct
+
+    from app.boom.prepare import GLASS_LOOK, out_dir, srgb_to_linear
+    raw = (out_dir("monitor_c01") / "pieces.glb").read_bytes()
+    doc = json.loads(raw[20:20 + struct.unpack("<I", raw[12:16])[0]])
+    factors = {m["name"]: m["pbrMetallicRoughness"]["baseColorFactor"] for m in doc["materials"]}
+    for i, p in enumerate(TV["parts"]):
+        src = GLASS_LOOK["base_color"] if p["kind"] == "glass" else p["color"]
+        # linear (glTF), and not rounded to 8 bits: the glass would be black
+        assert factors[f"p{i}"][:3] == pytest.approx([srgb_to_linear(c) for c in src], abs=1e-6), p["name"]
+    assert any(p["kind"] == "glass" for p in TV["parts"])

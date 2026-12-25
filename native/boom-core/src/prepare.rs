@@ -110,7 +110,7 @@ pub struct PartData {
     pub friction: f64,
     pub restitution: f64,
     pub shell_m: f64,
-    pub color: [f64; 3],
+    pub color: [f64; 3], // sRGB, as physics.json holds it (the glb's base colour is linear)
     pub roughness: f64,
     pub metallic: f64,
 }
@@ -166,6 +166,12 @@ impl Prepared {
 }
 
 /// `x` rounded to `n` decimals, correctly (as Python's round()).
+/// A linear colour channel (glTF's baseColorFactor) as sRGB (physics.json's part colour).
+fn linear_to_srgb(c: f64) -> f64 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
 fn round(x: f64, n: usize) -> f64 {
     format!("{x:.n$}").parse().unwrap_or(x)
 }
@@ -340,7 +346,7 @@ pub fn prepare_scene(scene: &Scene, asset: &str, file: &str) -> Result<Prepared,
             friction: round(friction, 4),
             restitution: round(restitution, 4),
             shell_m: d.shell_m,
-            color: [0, 1, 2].map(|k| round(look.base_color[k] as f64, 6)),
+            color: [0, 1, 2].map(|k| round(linear_to_srgb(look.base_color[k] as f64), 6)),
             roughness: round(look.roughness as f64, 6),
             metallic: round(look.metallic as f64, 6),
         });
@@ -694,5 +700,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(components(&g), vec![vec![0], vec![1, 2]]);
+    }
+
+    #[test]
+    fn part_colours_are_srgb() {
+        // glTF holds linear light; physics.json the sRGB colour (prepare.py's GLASS_LOOK and default colours round-trip)
+        assert_eq!(linear_to_srgb(0.0), 0.0);
+        assert!((linear_to_srgb(1.0) - 1.0).abs() < 1e-12);
+        assert!((linear_to_srgb(0.214_041) - 0.5).abs() < 1e-5);
+        assert!((linear_to_srgb(0.002_322) - 0.03).abs() < 1e-5); // 0.03 / 12.92 (the linear segment)
     }
 }
