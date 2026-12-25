@@ -18,22 +18,6 @@ fn fixture() -> PathBuf {
     manifest().join("tests/fixtures/scene.glb")
 }
 
-/// data/ of this checkout, else of the main checkout this worktree belongs to (`.git` is then a file
-/// `gitdir: <main>/.git/worktrees/<name>`).
-fn data_dir() -> Option<PathBuf> {
-    let root = manifest().join("../..");
-    let mut cands = vec![root.join("data")];
-    if let Ok(s) = std::fs::read_to_string(root.join(".git"))
-        && let Some(gitdir) = s.trim().strip_prefix("gitdir:")
-    {
-        let g = PathBuf::from(gitdir.trim());
-        if let Some(main_git) = g.ancestors().find(|a| a.file_name().is_some_and(|n| n == ".git")) {
-            cands.push(main_git.parent().unwrap().join("data"));
-        }
-    }
-    cands.into_iter().find(|d| d.join("monitor_c01/boom/physics.json").is_file())
-}
-
 fn tmp(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("boom_import_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
@@ -227,10 +211,7 @@ fn compare(asset: &str, want: &Value, got: &Data, tri_tol: f64) -> Parity {
 
 #[test]
 fn parity_with_prepare_py_on_real_assets() {
-    let Some(data) = data_dir() else {
-        println!("skipped: no data/monitor_c01/boom here or in the main checkout");
-        return;
-    };
+    let Some(data) = boom_core::testdata::data_dir(&["monitor_c01"]) else { return };
     let few = ["monitor_c01", "misc_pole_bamboo_a01", "accessory_eyeglasses_a01", "food_beverage_beerBottle_c01",
         "warehouse_fireAlarmLight_a01", "hardware_bracket_largeCorner_a01", "food_processed_boxed_cereal_a04", "bottle_laboratory_a01"];
     let names: Vec<String> = if std::env::var_os("BOOM_PARITY_ALL").is_some() {
@@ -263,10 +244,7 @@ fn parity_with_prepare_py_on_real_assets() {
 #[test]
 fn loading_existing_assets_is_unchanged_by_transforms() {
     // today's pieces.glb have identity transforms: the chunks' world geometry spans physics.json's bbox
-    let Some(data) = data_dir() else {
-        println!("skipped: no data/monitor_c01/boom");
-        return;
-    };
+    let Some(data) = boom_core::testdata::data_dir(&["monitor_c01"]) else { return };
     for n in ["monitor_c01", "misc_pole_bamboo_a01"] {
         let a = Asset::load(&data.join(n)).unwrap();
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);

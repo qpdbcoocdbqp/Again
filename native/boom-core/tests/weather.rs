@@ -3,21 +3,6 @@
 use boom_core::asset::Asset;
 use boom_core::sim::{Object, Phase, Pose3, Scene, Sim, Sky, Weather};
 use std::collections::HashMap;
-use std::path::PathBuf;
-
-fn data_dir() -> Option<PathBuf> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut cands = vec![root.join("data")];
-    if let Ok(s) = std::fs::read_to_string(root.join(".git"))
-        && let Some(gitdir) = s.trim().strip_prefix("gitdir:")
-    {
-        let g = PathBuf::from(gitdir.trim());
-        if let Some(main_git) = g.ancestors().find(|a| a.file_name().is_some_and(|n| n == ".git")) {
-            cands.push(main_git.parent().unwrap().join("data"));
-        }
-    }
-    cands.into_iter().find(|d| d.join("monitor_c01/boom/physics.json").is_file())
-}
 
 /// The recorded frames of one detonation of monitor_c01 in `weather`.
 fn run(assets: &HashMap<String, Asset>, weather: Weather) -> Vec<Vec<[f32; 7]>> {
@@ -39,7 +24,7 @@ fn mean_x(frame: &[[f32; 7]]) -> f32 {
 
 #[test]
 fn wind_blows_debris_downwind_deterministically() {
-    let Some(data) = data_dir() else { println!("no data, skipped"); return };
+    let Some(data) = boom_core::testdata::data_dir(&["monitor_c01"]) else { return };
     let mut assets = HashMap::new();
     assets.insert("monitor_c01".to_string(), Asset::load(&data.join("monitor_c01")).unwrap());
     let calm = run(&assets, Weather::default());

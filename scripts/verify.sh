@@ -9,8 +9,9 @@ if [ -x "$VENV/Scripts/python.exe" ]; then BIN="$VENV/Scripts"; else BIN="$VENV/
 
 step() { printf '\n== %s\n' "$*"; }
 
-step "cargo test --release (native/)"
-(cd native && cargo test --release)
+step "BOOM_REQUIRE_DATA=1 cargo test --release (native/)"
+# tests that need data/ fail instead of skipping (set BOOM_DATA when it lives elsewhere, e.g. in a worktree)
+(cd native && BOOM_REQUIRE_DATA=1 cargo test --release)
 
 step "cargo clippy --release --all-targets -- -D warnings (native/)"
 (cd native && cargo clippy --release --all-targets -- -D warnings)

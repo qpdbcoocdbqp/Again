@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## 驗證
-- `scripts/verify.sh`（Git Bash）：Rust 測試、`clippy -D warnings`、ruff、lint-imports、pytest。回報完成前要跑，並附上輸出。
+- `scripts/verify.sh`（Git Bash）：Rust 測試（缺 `data/` 會失敗）、`clippy -D warnings`、ruff、lint-imports、pytest。回報完成前要跑，並附上輸出。
 - Python 一律用 `~/.venv`，不要在專案裡建 `.venv`。
 
 ## 爆破遊戲（只有 Rust 版）

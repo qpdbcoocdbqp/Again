@@ -1435,13 +1435,6 @@ mod tests {
         assert_eq!(Blast::from_key(Blast { yld: 0.5, shaped: 0.5 }.key()), Blast { yld: 0.5, shaped: 0.5 });
     }
 
-    /// The data/ with monitor_c01: BOOM_DATA, else the repository's.
-    fn data_dir() -> Option<std::path::PathBuf> {
-        let d = std::env::var_os("BOOM_DATA").map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
-        d.join("monitor_c01/boom/physics.json").is_file().then_some(d)
-    }
-
     /// monitor_c01 blown up with a default charge, run to the end: its recording and bodies.
     fn real_recording(data: &std::path::Path) -> (Vec<Vec<[f32; 7]>>, Vec<BodyInfo>) {
         let scene: boom_core::sim::Scene = serde_json::from_value(serde_json::json!({"seed": 7,
@@ -1459,10 +1452,7 @@ mod tests {
 
     #[test]
     fn a_real_recording_sounds_the_same_every_time() {
-        let Some(data) = data_dir() else {
-            println!("skipped: no data/monitor_c01 (set BOOM_DATA)");
-            return;
-        };
+        let Some(data) = boom_core::testdata::data_dir(&["monitor_c01"]) else { return };
         let (frames, bodies) = real_recording(&data);
         let hits = Detector::default().scan(&frames, &bodies);
         // Again: the same recording, so the same sounds; and the live run (a few steps a frame) finds the same

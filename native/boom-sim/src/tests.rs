@@ -1,28 +1,15 @@
 //! `boom-sim serve` driven through `Session` (no subprocess), on the assets in the repository's data/.
 use super::*;
 
-/// The repository's data/ if the test assets are there, else the main checkout's when this is a git worktree (`.git`
-/// is then a file `gitdir: <main>/.git/worktrees/<name>`; data/ is not in git).
 fn data_dir() -> Option<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut cands = vec![root.join("data")];
-    if let Ok(s) = std::fs::read_to_string(root.join(".git"))
-        && let Some(gitdir) = s.trim().strip_prefix("gitdir:")
-        && let Some(main_git) = Path::new(gitdir.trim()).ancestors().find(|a| a.file_name().is_some_and(|n| n == ".git"))
-    {
-        cands.push(main_git.parent().unwrap().join("data"));
-    }
-    cands.into_iter().find(|d| d.join("monitor_c01/boom/physics.json").is_file() && d.join("misc_pole_bamboo_a01/boom/physics.json").is_file())
+    boom_core::testdata::data_dir(&["monitor_c01", "misc_pole_bamboo_a01"])
 }
 
 macro_rules! data_or_skip {
     () => {
         match data_dir() {
             Some(d) => d,
-            None => {
-                println!("skipped: data/monitor_c01/boom or data/misc_pole_bamboo_a01/boom is missing");
-                return;
-            }
+            None => return,
         }
     };
 }

@@ -11,4 +11,6 @@ pub mod moves;
 pub mod pick;
 pub mod prepare;
 pub mod sim;
+#[doc(hidden)]
+pub mod testdata;
 pub use rapier3d::prelude::{Rotation, Vector};
