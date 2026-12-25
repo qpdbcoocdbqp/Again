@@ -238,6 +238,20 @@ fn parity_with_prepare_py_on_real_assets() {
         let wb: Vec<f64> = want["bbox"].as_array().unwrap().iter().flat_map(|c| c.as_array().unwrap().iter().map(|x| x.as_f64().unwrap())).collect();
         let gb: Vec<f64> = got.bbox.iter().flatten().copied().collect();
         assert!(wb.iter().zip(&gb).all(|(a, b)| (a - b).abs() < 2e-6), "{n}: bbox {wb:?} vs {gb:?}");
+        // part colours: prepare.py writes part i's colour linear into material "p<i>"; read back as sRGB it is the
+        // physics.json colour (not for glass, drawn with the game's glass look). Mass is not compared: prepare.py's
+        // densities come from the USD physics materials, which a glb does not carry.
+        let mut coloured = 0;
+        for (i, w) in want["parts"].as_array().unwrap().iter().enumerate() {
+            let Some(g) = got.parts.iter().find(|g| g.material.as_deref() == Some(format!("p{i}").as_str())) else { continue };
+            if w["kind"] == "glass" {
+                continue;
+            }
+            let wc: Vec<f64> = w["color"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+            assert!(wc.iter().zip(g.color).all(|(a, b)| (a - b).abs() < 1e-5), "{n}: part {i} colour {wc:?} vs {:?}", g.color);
+            coloured += 1;
+        }
+        assert!(coloured > 0, "{n}: no part colour compared");
     }
 }
 
