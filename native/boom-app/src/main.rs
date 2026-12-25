@@ -22,7 +22,7 @@ use bevy::render::render_resource::PrimitiveTopology;
 use bevy::render::renderer::RenderAdapterInfo;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::ui::RelativeCursorPosition;
-use bevy::window::{CursorIcon, PresentMode, PrimaryWindow, SystemCursorIcon};
+use bevy::window::{CursorIcon, PresentMode, PrimaryWindow, SystemCursorIcon, WindowLevel};
 mod bench;
 mod fx;
 mod import;
@@ -463,6 +463,11 @@ fn main() {
     if std::env::var_os("BOOM_PERF").is_some() {
         app.add_systems(Last, perf);
     }
+    // the window opens under the others (see `window_level`); when played it becomes an ordinary window, while the
+    // self-tests stay at the bottom and never cover what the user is working on
+    if !self_test(&["BOOM_SHOTS", "BOOM_DRIVE", "BOOM_UNCAPPED", "BOOM_BENCH", "BOOM_FX_SHOTS", "BOOM_PERF"]) {
+        app.add_systems(Last, window_level);
+    }
     if std::env::var_os("BOOM_BENCH").is_some() {
         app.add_systems(Last, bench::bench);
     }
@@ -487,7 +492,9 @@ fn main() {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window { title: "Boom (native)".into(), resolution: std::env::var("BOOM_WINDOW").ok().and_then(|v| { let (w, h) = v.split_once('x')?; Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)) })
-                        .unwrap_or((1366, 768)).into(), present_mode, ..default() }),
+                        .unwrap_or((1366, 768)).into(), present_mode,
+                        // open without taking the focus, under the other windows: starting the game does not cover them
+                        focused: false, window_level: WindowLevel::AlwaysOnBottom, ..default() }),
                     ..default()
                 }),
             FrameTimeDiagnosticsPlugin::default(),
@@ -1208,6 +1215,18 @@ fn panel_layout(mut game: ResMut<Game>, q: Query<&ComputedNode, With<PanelRoot>>
         let h = c.size().y * c.inverse_scale_factor();
         if (h - game.panel_h).abs() > 0.5 {
             game.panel_h = h;
+        }
+    }
+}
+
+/// A few frames after start, the window (opened at the bottom, unfocused) becomes an ordinary one, so clicking it or
+/// its taskbar button brings it forward as usual. Making it ordinary does not raise it: on Windows winit moves a
+/// window that is not topmost with HWND_NOTOPMOST, which leaves it where it is.
+fn window_level(mut q: Query<&mut Window, With<PrimaryWindow>>, mut frames: Local<u32>) {
+    *frames += 1;
+    if *frames == 3 {
+        for mut w in &mut q {
+            w.window_level = WindowLevel::Normal;
         }
     }
 }
