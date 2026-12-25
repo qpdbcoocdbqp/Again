@@ -5,7 +5,7 @@
 - Python 一律用 `~/.venv`，不要在專案裡建 `.venv`。
 
 ## 爆破遊戲（只有 Rust 版）
-- 程式在 `native/`：`boom-core`（物理、glb 匯入、碎裂）、`boom-app`（Bevy 遊戲）、`boom-sim`（CLI）。
+- 程式在 `native/`：`boom-core`（物理、glb 匯入、碎裂）、`boom-app`（Bevy 遊戲）、`boom-sim`（`import`：任意 glb 轉成遊戲資料）。
 - 啟動：`cd native && cargo run --release -p boom-app [scene.json]`。改了程式要先 `cargo build --release`，`cargo test` 不會重建執行檔。
 - 網頁版和 Blender 版已移除，不要加回來，也不要用 Blender 執行遊戲（太慢）。
 - 錄影要可重現：同一個種子要產生相同影格，改 `boom-core` 的亂數或運算順序要特別小心。

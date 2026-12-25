@@ -5,4 +5,6 @@ edition = "2024"
 
 [dependencies]
 boom-core = { version = "0.1.0", path = "../boom-core" }
+
+[dev-dependencies]
 serde_json = "1.0.157"
