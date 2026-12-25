@@ -56,8 +56,9 @@ pub struct Cache {
     materials: HashMap<(String, Key), Handle<StandardMaterial>>,
     images: HashMap<(String, usize), Option<Handle<Image>>>,
     use_looks: HashMap<String, bool>,
-    /// The interior material of each piece material, by asset and that material.
-    interiors: HashMap<(String, AssetId<StandardMaterial>), Handle<StandardMaterial>>,
+    /// The interior material of each piece material, by asset, that material and whether the part is glass (chunks of
+    /// a glass and a non-glass part can share one look, but not one interior).
+    interiors: HashMap<(String, AssetId<StandardMaterial>, bool), Handle<StandardMaterial>>,
 }
 
 impl Cache {
@@ -125,16 +126,17 @@ impl Cache {
     pub fn interior(&mut self, data: &Path, name: &str, asset: &Asset, chunk: &str, part: usize,
         materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Handle<StandardMaterial> {
         let outer = self.piece(data, name, asset, chunk, part, materials, images);
-        if let Some(h) = self.interiors.get(&(name.to_string(), outer.id())) {
+        let glass = asset.physics.parts.get(part).is_some_and(|p| p.kind == "glass");
+        let key = (name.to_string(), outer.id(), glass);
+        if let Some(h) = self.interiors.get(&key) {
             return h.clone();
         }
         let use_looks = self.use_looks.get(name).copied().unwrap_or(false);
         let tint = asset.chunks.get(chunk).and_then(|c| c.look.as_ref()).filter(|_| use_looks)
             .and_then(|l| l.texture).and_then(|t| asset.textures.get(t)).and_then(texture_mean);
-        let glass = asset.physics.parts.get(part).is_some_and(|p| p.kind == "glass");
         let m = materials.get(&outer).map(|o| interior_material(o, tint, glass)).unwrap_or_default();
         let h = materials.add(m);
-        self.interiors.insert((name.to_string(), outer.id()), h.clone());
+        self.interiors.insert(key, h.clone());
         h
     }
 }

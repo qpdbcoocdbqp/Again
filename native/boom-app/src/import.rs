@@ -432,6 +432,32 @@ mod tests {
     }
 
     #[test]
+    fn a_scene_with_a_missing_asset_or_file_opens_without_it() {
+        let dir = tmp("missing");
+        let path = dir.join("s.json");
+        std::fs::write(&path, r#"{"seed": 1, "objects": [{"id": "a", "asset": "not_here", "pose": {"pos": [0, 0, 0]}}],
+            "charges": [{"object": "a", "chunk": "c0", "point": [0, 0, 0], "normal": [0, 1, 0], "type": "blast", "yield": 1}]}"#).unwrap();
+        let game = Game::open(dir.clone(), path);
+        assert!(game.scene.objects.is_empty() && game.charges.is_empty());
+        assert!(game.note.contains("not_here"), "{}", game.note);
+        let game = Game::open(dir.clone(), dir.join("nothing.json"));
+        assert!(game.scene.objects.is_empty() && game.note.starts_with("Could not open the scene"), "{}", game.note);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_detonation_drops_the_fragment_meshes_of_the_last_one() {
+        let mut game = Game::empty(tmp("frag"));
+        for k in ["scene/c0", "scene/c1.0", "scene/c1.0#inner", "o/c2.3.1"] {
+            game.meshes.insert(k.into(), Handle::default());
+        }
+        game.charges.clear();
+        game.detonate(game.sim.seed().wrapping_add(1));
+        assert_eq!(game.meshes.keys().cloned().collect::<Vec<_>>(), ["scene/c0"]);
+        let _ = std::fs::remove_dir_all(&game.data);
+    }
+
+    #[test]
     fn invalidate_drops_the_asset_its_meshes_materials_and_fragments() {
         let mut game = Game::empty(tmp("cache"));
         for k in ["scene/c0", "scene/c1", "scene_2/c0", "monitor_c01/c0", "obj1/c0.3"] {

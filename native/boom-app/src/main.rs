@@ -38,7 +38,7 @@ use bevy::winit::{UpdateMode, WinitSettings};
 use boom_core::asset::Asset;
 use boom_core::pick::ray_sphere;
 use boom_core::sim::{Charge, Mount, Phase, Pose3, Scene, Sim, DT};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -185,9 +185,9 @@ struct Orbit {
     dist: f32,
 }
 
-fn load_scene(path: &Path) -> Scene {
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+fn load_scene(path: &Path) -> Result<Scene, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 impl Game {
@@ -197,19 +197,35 @@ impl Game {
     }
 
     fn open(data: PathBuf, scene_path: PathBuf) -> Game {
-        let mut scene = load_scene(&scene_path);
+        // a scene that cannot be read starts the empty room instead, saying why
+        let mut scene = match load_scene(&scene_path) {
+            Ok(s) => s,
+            Err(e) => {
+                error!("{e}");
+                let mut g = Game::empty(data);
+                g.note = format!("Could not open the scene: {e}");
+                return g;
+            }
+        };
         scene.skip_covered |= std::env::var_os("BOOM_SKIP_COVERED").is_some(); // for measuring
         Game::build(data, scene_path, scene)
     }
 
-    fn build(data: PathBuf, scene_path: PathBuf, scene: Scene) -> Game {
+    fn build(data: PathBuf, scene_path: PathBuf, mut scene: Scene) -> Game {
+        // objects whose asset cannot be loaded (not downloaded, or broken) are left out, with their charges
         let mut assets = HashMap::new();
+        let mut missing: Vec<String> = vec![];
         for o in &scene.objects {
-            if !assets.contains_key(&o.asset) {
-                let a = Asset::load(&data.join(&o.asset)).unwrap_or_else(|e| panic!("{e}"));
-                assets.insert(o.asset.clone(), a);
+            if !assets.contains_key(&o.asset) && !missing.contains(&o.asset) {
+                match Asset::load(&data.join(&o.asset)) {
+                    Ok(a) => { assets.insert(o.asset.clone(), a); }
+                    Err(e) => { error!("{}: {e}", o.asset); missing.push(o.asset.clone()); }
+                }
             }
         }
+        let left_out: HashSet<String> = scene.objects.iter().filter(|o| missing.contains(&o.asset)).map(|o| o.id.clone()).collect();
+        scene.objects.retain(|o| !left_out.contains(&o.id));
+        scene.charges.retain(|c| !left_out.contains(&c.object));
         let t = Instant::now();
         let settled = Sim::new(&scene, &assets);
         info!("{}: settled in {} steps, {:.0} ms", scene_path.display(), settled.settle_steps, t.elapsed().as_secs_f64() * 1e3);
@@ -222,6 +238,9 @@ impl Game {
             hover_obj: false, assets, settled, sim, mode: Mode::Aim, acc: 0.0, replay: None, step_ms: 0.0, rebuild: true,
             refocus: true, needs_settle: false, materials: Default::default(), meshes: HashMap::new(), blasts: vec![] };
         game.normalise();
+        if !missing.is_empty() {
+            game.note = format!("Left out {} object(s): asset not found or broken: {} (download it from the Library)", left_out.len(), missing.join(", "));
+        }
         game
     }
 
@@ -322,6 +341,9 @@ impl Game {
     fn detonate(&mut self, seed: u32) {
         self.sim = self.settled.snapshot();
         self.sim.weather = self.scene.weather; // its wind blows during the explosion
+        // fragment ids (`chunk.i`) come again in every explosion with other shapes (another seed or other charges):
+        // drop the fragment meshes of the last one, or rebuild would draw them for the new fragments
+        self.meshes.retain(|k, _| !k.contains('.'));
         if seed != self.sim.seed() {
             self.sim.reseed(seed);
         }
