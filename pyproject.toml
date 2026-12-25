@@ -29,6 +29,8 @@ extend-exclude = [
 [tool.mypy]
 # app/boom only for now; imported modules are analysed but their own errors are not reported
 files = ["app/boom"]
+# also when run as `mypy .` (the global check hook): everything outside app/boom is left out
+exclude = '^(src|flito_lite|tests|scripts|native|samples|data)[\\/]|^app[\\/][^\\/]+\.py$|^app[\\/]ui[\\/]'
 follow_imports = "silent"
 check_untyped_defs = true
 
