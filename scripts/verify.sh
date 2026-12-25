@@ -37,6 +37,9 @@ git ls-files -z '*.py' | xargs -0 "$BIN/ruff" check --force-exclude
 step "lint-imports"
 "$BIN/lint-imports"
 
+step "mypy (files from pyproject.toml)"
+"$BIN/mypy"
+
 step "pytest"
 "$BIN/python" -m pytest -q
 

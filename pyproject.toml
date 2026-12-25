@@ -26,8 +26,20 @@ extend-exclude = [
     "flito_lite/eval_scripts",
 ]
 
+[tool.mypy]
+# app/boom only for now; imported modules are analysed but their own errors are not reported
+files = ["app/boom"]
+follow_imports = "silent"
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+# no type information shipped (USD's pxr, scipy, trimesh)
+module = ["pxr", "pxr.*", "scipy", "scipy.*", "trimesh", "trimesh.*"]
+ignore_missing_imports = true
+
 [tool.importlinter]
-root_package = "flito_lite"
+root_packages = ["flito_lite", "app"]
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "切片層不得依賴手寫層"
@@ -47,3 +59,9 @@ forbidden_modules = [
     "flito_lite.config",
     "flito_lite.__main__",
 ]
+
+[[tool.importlinter.contracts]]
+name = "遊戲素材工具不得依賴 Gradio 檢視器"
+type = "forbidden"
+source_modules = ["app.boom"]
+forbidden_modules = ["app.sdg_tab", "gradio"]

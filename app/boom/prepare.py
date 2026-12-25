@@ -7,6 +7,7 @@ Everything here is in the glTF frame (Y-up, meters); the browser fractures chunk
 """
 import json
 from pathlib import Path
+from typing import Any
 
 import click
 import numpy as np
@@ -24,7 +25,7 @@ VERSION = 3                      # bump when the output format or content change
 # 3: pieces.glb colours are linear (glTF), and glass parts carry the dark screen-glass look the game draws
 MERGE_TOL = 1e-5                 # m: vertices closer than this are the same point when finding components
 # The look of a glass part in pieces.glb (sRGB colour): the dark glossy screen glass the game draws for parts of kind glass.
-GLASS_LOOK = {"base_color": [0.02, 0.024, 0.027], "roughness": 0.04, "metallic": 0.0}
+GLASS_LOOK: dict[str, Any] = {"base_color": [0.02, 0.024, 0.027], "roughness": 0.04, "metallic": 0.0}
 
 
 def srgb_to_linear(c: float) -> float:
@@ -197,7 +198,9 @@ def build(asset: str) -> dict:
             bodies.append(p.body or ROOT_BODY)
     body_index = {b: i for i, b in enumerate(bodies)}
 
-    part_info, chunks, factors = [], [], {}
+    part_info: list[dict[str, Any]] = []
+    chunks: list[dict[str, Any]] = []
+    factors: dict[str, list[float]] = {}
     scene = trimesh.Scene()
     for pi, p in enumerate(parts):
         kind = "glass" if pi == screen else material_kind(p.material)
@@ -221,7 +224,8 @@ def build(asset: str) -> dict:
             used, inv = np.unique(tri, return_inverse=True)
             v, f = v_all[used], inv.reshape(-1, 3)
             area, closed, volume = measure(v, f)
-            mass = volume * pm["density"] if closed else area * part_info[-1]["shell_m"] * pm["density"]
+            # closed shells have a volume (measure); open ones weigh their area times the assumed wall thickness
+            mass = volume * pm["density"] if volume is not None else area * part_info[-1]["shell_m"] * pm["density"]
             ci = len(chunks)
             chunks.append({
                 "node": f"c{ci}", "part": pi, "body": body_index[p.body or ROOT_BODY], "tris": len(f),
