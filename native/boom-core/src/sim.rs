@@ -394,7 +394,7 @@ impl Sim {
         let yaw = o.pose.yaw.to_radians();
         let mut q = Rotation::from_axis_angle(Vector::Y, yaw);
         if let Some(r) = o.pose.rot {
-            q = q * Rotation::from_xyzw(r[0], r[1], r[2], r[3]).normalize();
+            q *= Rotation::from_xyzw(r[0], r[1], r[2], r[3]).normalize();
         }
         let [lo, hi] = a.physics.bbox;
         let c = q * Vector::new((lo[0] + hi[0]) / 2.0, if o.pose.rot.is_some() { (lo[1] + hi[1]) / 2.0 } else { 0.0 }, (lo[2] + hi[2]) / 2.0);
@@ -898,7 +898,7 @@ impl Sim {
                 b.apply_impulse_at_point(j, cn, true);
                 let spin = (0.5 * j.length() / mass.max(MIN_MASS) / radius.max(0.01)).min(MAX_SPIN);
                 let rng = &mut self.rng[object];
-                let r: [f32; 3] = std::array::from_fn(|_| (rng.next() as f32 - 0.5) * spin);
+                let r: [f32; 3] = std::array::from_fn(|_| (rng.next_f64() as f32 - 0.5) * spin);
                 b.set_angvel(av + v(r), true);
             }
         }

@@ -100,7 +100,7 @@ pub fn pose_at(pos: [f32; 3], q: Rotation) -> Pose3 {
         rot = Rotation::from_xyzw(-rot.x, -rot.y, -rot.z, -rot.w);
     }
     let tilt = (rot.x * rot.x + rot.y * rot.y + rot.z * rot.z).sqrt() > 1e-6;
-    Pose3 { pos, mount: None, yaw: yaw.to_degrees(), rot: tilt.then(|| [rot.x, rot.y, rot.z, rot.w]) }
+    Pose3 { pos, mount: None, yaw: yaw.to_degrees(), rot: tilt.then_some([rot.x, rot.y, rot.z, rot.w]) }
 }
 
 /// Bounding-box centre of an object built at `pose` (sim.rs add_object: pos is the footprint centre and the height of
@@ -488,7 +488,7 @@ mod tests {
 
     #[test]
     fn pose_round_trips_through_orientation() {
-        for (yaw, rot) in [(0.0, None), (37.0, None), (-120.0, Some([0.3, 0.1, -0.2, 0.9])), (170.0, Some([0.0, 0.0, 0.7071, 0.7071]))] {
+        for (yaw, rot) in [(0.0, None), (37.0, None), (-120.0, Some([0.3, 0.1, -0.2, 0.9])), (170.0, Some([0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2]))] {
             let rot = rot.map(|r: [f32; 4]| { let n = Rotation::from_xyzw(r[0], r[1], r[2], r[3]).normalize(); [n.x, n.y, n.z, n.w] });
             let p = Pose3 { pos: [1.0, 0.0, 2.0], mount: None, yaw, rot };
             let q = orientation(&p);

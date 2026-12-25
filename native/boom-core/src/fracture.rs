@@ -7,7 +7,7 @@ use crate::geom::{measure, Geom, Measure};
 pub struct Rng(u32);
 
 impl Rng {
-    pub fn next(&mut self) -> f64 {
+    pub fn next_f64(&mut self) -> f64 {
         self.0 = self.0.wrapping_add(0x6d2b79f5);
         let a = self.0;
         let mut t = (a ^ (a >> 15)).wrapping_mul(1 | a);
@@ -37,7 +37,7 @@ fn sample_seeds(g: &Geom, blast: [f32; 3], k: usize, rng: &mut Rng, m: &Measure)
     let r0sq = (0.15 * m.radius as f64).powi(2) + 1e-6;
     let mut cum = vec![0.0f64; nt];
     let mut acc = 0.0f64;
-    for t in 0..nt {
+    for (t, slot) in cum.iter_mut().enumerate() {
         let (a, b, c) = (g.vertex(g.idx[3 * t] as usize), g.vertex(g.idx[3 * t + 1] as usize), g.vertex(g.idx[3 * t + 2] as usize));
         let u = [(b[0] - a[0]) as f64, (b[1] - a[1]) as f64, (b[2] - a[2]) as f64];
         let v = [(c[0] - a[0]) as f64, (c[1] - a[1]) as f64, (c[2] - a[2]) as f64];
@@ -45,18 +45,18 @@ fn sample_seeds(g: &Geom, blast: [f32; 3], k: usize, rng: &mut Rng, m: &Measure)
         let area = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt() / 2.0;
         let d: Vec<f64> = (0..3).map(|i| (a[i] + b[i] + c[i]) as f64 / 3.0 - blast[i] as f64).collect();
         acc += area / (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + r0sq);
-        cum[t] = acc;
+        *slot = acc;
     }
     let mut seeds: Vec<[f32; 3]> = Vec::new();
     for _ in 0..k {
         if acc <= 0.0 {
             break;
         }
-        let u = rng.next() * acc;
+        let u = rng.next_f64() * acc;
         let t = cum.partition_point(|&x| x < u).min(nt - 1);
         let (a, b, c) = (g.vertex(g.idx[3 * t] as usize), g.vertex(g.idx[3 * t + 1] as usize), g.vertex(g.idx[3 * t + 2] as usize));
-        let r1 = rng.next().sqrt();
-        let r2 = rng.next();
+        let r1 = rng.next_f64().sqrt();
+        let r2 = rng.next_f64();
         let (wa, wb, wc) = (1.0 - r1, r1 * (1.0 - r2), r1 * r2);
         let q: [f32; 3] = std::array::from_fn(|i| (wa * a[i] as f64 + wb * b[i] as f64 + wc * c[i] as f64) as f32);
         if !seeds.iter().any(|o| (o[0] - q[0]).powi(2) + (o[1] - q[1]).powi(2) + (o[2] - q[2]).powi(2) < 1e-12) {
@@ -268,9 +268,9 @@ mod tests {
     fn mulberry_matches_js() {
         // rng.js: mulberry32(1)() === 0.6270739405881613
         let mut r = Rng(1);
-        assert_eq!(r.next(), 0.6270739405881613);
-        assert_eq!(r.next(), 0.002735721180215478);
-        assert_eq!(rng_for(42, "tv1").next(), 0.7306583072058856);  // rngFor(42, 'tv1')()
+        assert_eq!(r.next_f64(), 0.6270739405881613);
+        assert_eq!(r.next_f64(), 0.002735721180215478);
+        assert_eq!(rng_for(42, "tv1").next_f64(), 0.7306583072058856);  // rngFor(42, 'tv1')()
     }
 
     /// A flat grid in the xz plane with u = x, v = z: any point of it, cut or not, must keep that mapping.
